@@ -80,7 +80,7 @@ function parseLabs(text, rtMap, deptMap, blockMap, resources) {
     let match;
     while ((match = labRegex.exec(rest)) !== null) {
       let rawId = match[1].trim();
-      let area = parseFloat(match[2]);
+      let area = parseFloat(match[2]); // floor area in m², not seats
       
       // Extract the actual room ID, e.g. "D 002" from "D 002 (AWS)"
       let roomIdMatch = rawId.match(/^([A-Z]\s*[\d\/A-Z\-]+)/);
@@ -99,7 +99,8 @@ function parseLabs(text, rtMap, deptMap, blockMap, resources) {
         departmentId: deptMap[branch] || null,
         blockId: blockId,
         floor: roomId.length > 2 ? roomId.charAt(2) : 'Ground',
-        capacityOrAreaSqm: area,
+        capacityOrAreaSqm: 36, // labsText has no seat counts; 36 is a standard lab batch
+        areaSqm: area,
         allocationNote: 'Official Lab',
         status: 'Active'
       });
@@ -374,6 +375,7 @@ async function main() {
         departmentId: res.departmentId,
         blockId: res.blockId,
         capacityOrAreaSqm: res.capacityOrAreaSqm,
+        areaSqm: res.areaSqm ?? null,
       },
       create: res,
     });

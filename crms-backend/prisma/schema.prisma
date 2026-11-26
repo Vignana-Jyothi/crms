@@ -81,7 +81,9 @@ model Resource {
   departmentId Int? @map("department_id")
   blockId Int? @map("block_id")
   floor String? @db.VarChar(10)
+  // Seats. The column name is historical: it holds capacity only; floor area lives in areaSqm.
   capacityOrAreaSqm Decimal? @map("capacity_or_area_sqm") @db.Decimal(10, 2)
+  areaSqm Decimal? @map("area_sqm") @db.Decimal(10, 2)
   allocationNote String? @map("allocation_note") @db.VarChar(60)
   status String @default("Active") @db.VarChar(20)
 

@@ -37,6 +37,7 @@ const EMPTY_FORM = {
   blockId: '',
   floor: '',
   capacityOrAreaSqm: '',
+  areaSqm: '',
   allocationNote: '',
   allocatedSemester: '',
   allocatedBranch: '',
@@ -94,6 +95,7 @@ export default function Resources() {
         departmentId: form.departmentId ? Number(form.departmentId) : null,
         blockId: form.blockId ? Number(form.blockId) : null,
         capacityOrAreaSqm: form.capacityOrAreaSqm ? Number(form.capacityOrAreaSqm) : null,
+        areaSqm: form.areaSqm ? Number(form.areaSqm) : null,
         allocationNote: form.allocationNote || null,
         floor: form.floor || null,
         allocatedSemester: form.allocatedSemester || null,
@@ -122,6 +124,7 @@ export default function Resources() {
       blockId: r.blockId || r.block?.blockId || '',
       floor: r.floor || '',
       capacityOrAreaSqm: r.capacityOrAreaSqm || '',
+      areaSqm: r.areaSqm || '',
       allocationNote: r.allocationNote || '',
       allocatedSemester: r.allocatedSemester || '',
       allocatedBranch: r.allocatedBranch || '',
@@ -143,6 +146,7 @@ export default function Resources() {
         blockId: editForm.blockId ? Number(editForm.blockId) : null,
         floor: editForm.floor || null,
         capacityOrAreaSqm: editForm.capacityOrAreaSqm ? Number(editForm.capacityOrAreaSqm) : null,
+        areaSqm: editForm.areaSqm ? Number(editForm.areaSqm) : null,
         allocationNote: editForm.allocationNote || null,
         allocatedSemester: editForm.allocatedSemester || null,
         allocatedBranch: editForm.allocatedBranch || null,
@@ -328,9 +332,17 @@ export default function Resources() {
             />
             <input
               type="number"
-              placeholder="Capacity"
+              placeholder="Seats"
               value={form.capacityOrAreaSqm}
               onChange={(e) => setForm((f) => ({ ...f, capacityOrAreaSqm: e.target.value }))}
+              className="rounded border border-line px-3 py-2 text-sm"
+            />
+            <input
+              type="number"
+              step="0.01"
+              placeholder="Area (m²)"
+              value={form.areaSqm}
+              onChange={(e) => setForm((f) => ({ ...f, areaSqm: e.target.value }))}
               className="rounded border border-line px-3 py-2 text-sm"
             />
           </div>
@@ -577,12 +589,23 @@ export default function Resources() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-ink/70 mb-1">Capacity</label>
+                  <label className="block text-xs font-semibold text-ink/70 mb-1">Seats</label>
                   <input
                     type="number"
                     placeholder="Seats"
                     value={editForm.capacityOrAreaSqm}
                     onChange={(e) => setEditForm((f) => ({ ...f, capacityOrAreaSqm: e.target.value }))}
+                    className="w-full rounded border border-line p-2 text-xs focus:border-navy focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-ink/70 mb-1">Area (m²)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="Floor area"
+                    value={editForm.areaSqm}
+                    onChange={(e) => setEditForm((f) => ({ ...f, areaSqm: e.target.value }))}
                     className="w-full rounded border border-line p-2 text-xs focus:border-navy focus:outline-none"
                   />
                 </div>

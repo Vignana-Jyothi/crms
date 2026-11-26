@@ -140,6 +140,7 @@ export default function ResourceDetail() {
             {Math.floor(resource.capacityOrAreaSqm)} seats
           </span>
         )}
+        {resource.areaSqm && <span>{Number(resource.areaSqm)} m²</span>}
       </div>
 
       <section className="mt-8 rounded-lg border border-line bg-white p-5 shadow-sm">
