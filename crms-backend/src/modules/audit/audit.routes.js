@@ -15,7 +15,11 @@ router.get(
   authenticate,
   authorizeRole(ROLES.SUPER_ADMIN),
   asyncHandler(async (req, res) => {
-    res.json(await auditService.list(req.query));
+    // Body stays a plain array (newest first) for existing callers; the
+    // number of matching records is in X-Total-Count for paging.
+    const { items, total } = await auditService.list(req.query);
+    res.set('X-Total-Count', String(total));
+    res.json(items);
   })
 );
 

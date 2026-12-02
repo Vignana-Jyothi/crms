@@ -11,6 +11,10 @@ const ACTIONS = {
   REJECTED_BOOKING: { label: 'Rejected a booking', tone: 'red' },
   CANCEL_BOOKING: { label: 'Cancelled a booking', tone: 'grey' },
   ESCALATE_APPROVAL: { label: 'Passed a request to Super Admin', tone: 'amber' },
+  CREATE_TIMETABLE: { label: 'Added a class to a timetable', tone: 'grey' },
+  UPDATE_TIMETABLE: { label: 'Changed a timetable class', tone: 'grey' },
+  IMPORT_TIMETABLE: { label: 'Imported timetable classes', tone: 'grey' },
+  SYNC_TIMETABLE: { label: 'Synced timetables from EduPrime', tone: 'grey' },
   CREATE_RESOURCE: { label: 'Added a room', tone: 'grey' },
   UPDATE_RESOURCE: { label: 'Changed a room', tone: 'grey' },
   CREATE_USER: { label: 'Added a user', tone: 'grey' },
@@ -21,10 +25,13 @@ const ACTIONS = {
   SET_PASSWORD: { label: 'Set a password', tone: 'grey' },
   UPDATE_PROFILE: { label: 'Updated their profile', tone: 'grey' },
   LOGIN: { label: 'Signed in', tone: 'grey' },
+  LOGOUT: { label: 'Signed out', tone: 'grey' },
   SIGNUP: { label: 'Signed up', tone: 'grey' },
 };
 
-const ENTITY_LABELS = { booking: 'Booking', resource: 'Room', user: 'User' };
+const ENTITY_LABELS = { booking: 'Booking', resource: 'Room', user: 'User', timetable: 'Timetable' };
+
+const PAGE_SIZE = 200;
 
 function actionLabel(action) {
   return ACTIONS[action]?.label || action;
@@ -38,27 +45,51 @@ function describe(l) {
 
 export default function AuditLogs() {
   const [logs, setLogs] = useState([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [error, setError] = useState('');
   const [selectedAction, setSelectedAction] = useState('');
   const [selectedEntityType, setSelectedEntityType] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
 
+  function queryParams(offset) {
+    const params = { limit: PAGE_SIZE, offset };
+    if (selectedAction) params.action = selectedAction;
+    if (selectedEntityType) params.entityType = selectedEntityType;
+    if (fromDate) params.from = fromDate;
+    if (toDate) params.to = toDate;
+    return params;
+  }
+
   function refresh() {
     setLoading(true);
     setError('');
-    const params = { limit: 200 };
-    if (selectedAction) params.action = selectedAction;
-    if (selectedEntityType) params.entityType = selectedEntityType;
-
     auditApi
-      .list(params)
-      .then(setLogs)
+      .list(queryParams(0))
+      .then(({ items, total }) => {
+        setLogs(items);
+        setTotal(total);
+      })
       .catch((err) => setError(err.response?.data?.error || 'Failed to load audit logs.'))
       .finally(() => setLoading(false));
   }
 
-  useEffect(refresh, [selectedAction, selectedEntityType]);
+  function loadOlder() {
+    setLoadingMore(true);
+    auditApi
+      .list(queryParams(logs.length))
+      .then(({ items, total }) => {
+        setLogs((prev) => [...prev, ...items]);
+        setTotal(total);
+      })
+      .catch((err) => setError(err.response?.data?.error || 'Failed to load older entries.'))
+      .finally(() => setLoadingMore(false));
+  }
+
+  useEffect(refresh, [selectedAction, selectedEntityType, fromDate, toDate]);
 
   const filteredLogs = logs.filter((l) => {
     if (searchTerm.trim()) {
@@ -78,6 +109,13 @@ export default function AuditLogs() {
   return (
     <div className="mx-auto max-w-7xl">
       <PageHeader title="Activity Log" description="Who did what in CRMS, and when. Newest first." />
+
+      <p className="mt-3 text-xs text-ink/60">
+        Records changes — bookings, approvals, rooms, users and timetables — and sign-ins. Looking at
+        pages is not recorded, so this is far smaller than the request counts in usage reports.
+        Earlier history has gaps: Google sign-ins from 30 Sep 2026 and timetable changes were not
+        recorded until December 2026.
+      </p>
 
       {/* Filter Controls */}
       <div className="mt-6 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-white p-4">
@@ -123,13 +161,39 @@ export default function AuditLogs() {
           </select>
         </div>
 
-        {(selectedAction || selectedEntityType || searchTerm) && (
+        <div>
+          <label htmlFor="activity-from" className="block text-xs font-semibold text-ink/70 mb-1">From</label>
+          <input
+            id="activity-from"
+            type="date"
+            value={fromDate}
+            max={toDate || undefined}
+            onChange={(e) => setFromDate(e.target.value)}
+            className="rounded border border-line bg-white px-3 py-1 text-xs focus:border-navy focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label htmlFor="activity-to" className="block text-xs font-semibold text-ink/70 mb-1">To</label>
+          <input
+            id="activity-to"
+            type="date"
+            value={toDate}
+            min={fromDate || undefined}
+            onChange={(e) => setToDate(e.target.value)}
+            className="rounded border border-line bg-white px-3 py-1 text-xs focus:border-navy focus:outline-none"
+          />
+        </div>
+
+        {(selectedAction || selectedEntityType || searchTerm || fromDate || toDate) && (
           <div className="self-end pb-1.5">
             <button
               onClick={() => {
                 setSelectedAction('');
                 setSelectedEntityType('');
                 setSearchTerm('');
+                setFromDate('');
+                setToDate('');
               }}
               className="text-xs font-medium text-navy hover:underline"
             >
@@ -152,6 +216,10 @@ export default function AuditLogs() {
         <p className="mt-6 text-sm text-ink/50">Loading…</p>
       ) : (
         <>
+          <p className="mt-4 text-xs text-ink/60" aria-live="polite">
+            Showing {logs.length} of {total} {total === 1 ? 'entry' : 'entries'}
+            {searchTerm.trim() && ` · ${filteredLogs.length} match the search (search covers the entries shown)`}
+          </p>
           <div className="mt-6 hidden md:block overflow-x-auto">
             <ul className="min-w-[800px] divide-y divide-line rounded-lg border border-line bg-white shadow-sm">
             {filteredLogs.map((l) => (
@@ -204,6 +272,18 @@ export default function AuditLogs() {
             </div>
           )}
         </div>
+
+        {logs.length < total && (
+          <div className="mt-4 text-center">
+            <button
+              onClick={loadOlder}
+              disabled={loadingMore}
+              className="rounded border border-line bg-white px-4 py-1.5 text-xs font-medium text-navy hover:bg-paper disabled:opacity-50"
+            >
+              {loadingMore ? 'Loading…' : `Show older entries (${total - logs.length} more)`}
+            </button>
+          </div>
+        )}
       </>
     )}
     </div>

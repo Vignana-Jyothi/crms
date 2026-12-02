@@ -32,6 +32,8 @@ export function AuthProvider({ children }) {
   }, []);
 
   async function logout() {
+    // Must happen before the SSO cookie is cleared; never blocks sign-out.
+    await authApi.recordSignOut().catch(() => {});
     await authApi.logout();
     sessionStorage.removeItem('crms_dashboard_filters');
     sessionStorage.removeItem('crms_quick_search_shown');
