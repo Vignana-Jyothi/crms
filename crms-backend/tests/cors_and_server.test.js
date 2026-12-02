@@ -128,10 +128,12 @@ describe('CORS Configuration, Master Data, and Audit Engine Tests', () => {
         assert.equal(take, 50);
         return mockLogs.filter((l) => l.entityType === 'booking');
       };
+      prisma.auditLog.count = async ({ where }) => mockLogs.filter((l) => l.entityType === where.entityType).length;
 
-      const results = await auditService.list({ entityType: 'booking', limit: 50 });
-      assert.equal(results.length, 1);
-      assert.equal(results[0].action, 'CREATE_BOOKING');
+      const { items, total } = await auditService.list({ entityType: 'booking', limit: 50 });
+      assert.equal(items.length, 1);
+      assert.equal(total, 1);
+      assert.equal(items[0].action, 'CREATE_BOOKING');
     });
   });
 

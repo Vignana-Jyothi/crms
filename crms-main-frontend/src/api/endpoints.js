@@ -2,6 +2,9 @@ import client from './client';
 
 export const authApi = {
   logout: () => client.post(`${import.meta.env.VITE_AUTH_URL || 'https://auth.vjstartup.com'}/logout`).then(r => r.data),
+  // Record SSO sign-in / sign-out in the Activity Log (best effort).
+  recordSignIn: () => client.post('/auth/sso-login', null, { skipAuthRedirect: true }),
+  recordSignOut: () => client.post('/auth/sso-logout', null, { skipAuthRedirect: true }),
 };
 
 export const usersApi = {
@@ -53,7 +56,12 @@ export const approvalsApi = {
 };
 
 export const auditApi = {
-  list: (params) => client.get('/audit-logs', { params }).then((r) => r.data),
+  // { items, total }: one page (newest first) and how many records match.
+  list: (params) =>
+    client.get('/audit-logs', { params }).then((r) => ({
+      items: r.data,
+      total: Number(r.headers['x-total-count'] ?? r.data.length),
+    })),
 };
 
 export const timetableApi = {

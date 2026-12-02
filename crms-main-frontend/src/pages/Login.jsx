@@ -3,6 +3,7 @@ import { useNavigate, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/authStore';
 import { GoogleLogin } from '@react-oauth/google';
 import axios from 'axios';
+import { authApi } from '../api/endpoints';
 
 const DEAN_EMAIL = 'deanacademics@vnrvjiet.in';
 const CC_EMAIL   = 'head.iie@vnrvjiet.in';
@@ -177,6 +178,8 @@ export default function Login() {
 
       // Fetch full profile — throws 403 if email not registered in CRMS
       await checkAuthStatus({ silent: false });
+      // Only reached for registered users; never blocks sign-in.
+      authApi.recordSignIn().catch(() => {});
       navigate('/');
     } catch (err) {
       const code = err.response?.data?.code;

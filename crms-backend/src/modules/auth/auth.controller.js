@@ -22,4 +22,14 @@ const setPassword = asyncHandler(async (req, res) => {
   res.status(204).send();
 });
 
-module.exports = { login, refresh, setPassword };
+const recordSsoLogin = asyncHandler(async (req, res) => {
+  await service.recordSsoEvent(req.auth.userId, 'LOGIN');
+  res.status(204).send();
+});
+
+const recordSsoLogout = asyncHandler(async (req, res) => {
+  await service.recordSsoEvent(req.auth.userId, 'LOGOUT');
+  res.status(204).send();
+});
+
+module.exports = { login, refresh, setPassword, recordSsoLogin, recordSsoLogout };

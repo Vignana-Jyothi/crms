@@ -12,6 +12,14 @@ const router = Router();
 router.post('/login', validateRequest(loginSchema), controller.login);
 router.post('/refresh', validateRequest(refreshSchema), controller.refresh);
 
+// Google SSO sign-in and sign-out happen on the auth server, so the
+// old LOGIN audit in service.login() stopped firing when CRMS moved to
+// SSO (30 Sep 2026). The login page and the sign-out button call these
+// once each so the Activity Log records them again. Both only ever
+// record the caller's own (verified) user id.
+router.post('/sso-login', authenticate, controller.recordSsoLogin);
+router.post('/sso-logout', authenticate, controller.recordSsoLogout);
+
 // A user can only set THEIR OWN password unless they're Super Admin.
 router.post(
   '/set-password',

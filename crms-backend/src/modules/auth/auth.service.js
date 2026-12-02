@@ -100,4 +100,16 @@ async function setPassword(userId, newPassword, actingUserId) {
   });
 }
 
-module.exports = { login, refresh, setPassword };
+// The client IP is not recorded: every request reaches CRMS through
+// the 10.45.1.1 proxy, so the address would be the same for everyone.
+async function recordSsoEvent(userId, action) {
+  await auditService.log({
+    userId,
+    action,
+    entityType: 'user',
+    entityId: String(userId),
+    details: action === 'LOGIN' ? 'Signed in with Google SSO' : 'Signed out',
+  });
+}
+
+module.exports = { login, refresh, setPassword, recordSsoEvent };

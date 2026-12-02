@@ -3,6 +3,26 @@ const service = require('./timetable.service');
 const ApiError = require('../../utils/ApiError');
 const cache = require('../../utils/cache');
 const { ROLES } = require('../../middleware/authorizeRole');
+const auditService = require('../audit/audit.service');
+
+const TRACKED_FIELDS = ['facultyName', 'courseCode', 'courseName', 'resourceId', 'section'];
+
+// "courseCode: CS101 -> CS102; resourceId: RM-0001 -> (none)" for the
+// fields the update actually changed.
+function describeChanges(before, after) {
+  const show = (v) => (v === null || v === undefined || v === '' ? '(none)' : String(v));
+  return TRACKED_FIELDS
+    .filter((f) => show(before[f]) !== show(after[f]))
+    .map((f) => `${f}: ${show(before[f])} -> ${show(after[f])}`)
+    .join('; ');
+}
+
+function describeSlot(t) {
+  const time = (v) => (v instanceof Date ? v.toISOString().slice(11, 16) : v);
+  return [t.courseCode, t.section && `sec ${t.section}`, t.dayOfWeek, t.startTime && `${time(t.startTime)}-${time(t.endTime)}`, t.resourceId]
+    .filter(Boolean)
+    .join(' ');
+}
 
 function checkDepartmentAccess(auth, targetDepartmentId) {
   if (auth.roleId === ROLES.SUPER_ADMIN || auth.roleId === ROLES.INSTITUTE_ADMIN) return true;
@@ -27,6 +47,13 @@ const getById = asyncHandler(async (req, res) => {
 const syncEduPrime = asyncHandler(async (req, res) => {
   const result = await service.syncEduPrime();
   cache.flushAll(); // Invalidate timetable cache
+  await auditService.log({
+    userId: req.auth.userId,
+    action: 'SYNC_TIMETABLE',
+    entityType: 'timetable',
+    entityId: 'eduprime',
+    details: `Replaced EduPrime-synced classes; ${result.totalSynced} entries written`,
+  });
   res.json(result);
 });
 
@@ -43,6 +70,16 @@ const update = asyncHandler(async (req, res) => {
 
   const result = await service.update(req.params.timetableId, req.body);
   cache.flushAll(); // Invalidate timetable cache
+  const changes = describeChanges(existing, result);
+  if (changes) {
+    await auditService.log({
+      userId: req.auth.userId,
+      action: 'UPDATE_TIMETABLE',
+      entityType: 'timetable',
+      entityId: result.timetableId,
+      details: changes,
+    });
+  }
   res.json(result);
 });
 
@@ -53,6 +90,13 @@ const create = asyncHandler(async (req, res) => {
 
   const result = await service.create(req.body);
   cache.flushAll(); // Invalidate timetable cache
+  await auditService.log({
+    userId: req.auth.userId,
+    action: 'CREATE_TIMETABLE',
+    entityType: 'timetable',
+    entityId: result.timetableId,
+    details: describeSlot(result),
+  });
   res.json(result);
 });
 
@@ -86,6 +130,15 @@ const batchCreate = asyncHandler(async (req, res) => {
   // Pass the array of timetable entries to the service
   const result = await service.batchCreate(req.body.entries);
   cache.flushAll(); // Invalidate timetable cache
+  const departments = [...new Set(req.body.entries.map((e) => e.departmentId).filter(Boolean))];
+  await auditService.log({
+    userId: req.auth.userId,
+    action: 'IMPORT_TIMETABLE',
+    entityType: 'timetable',
+    entityId: 'batch',
+    details: `Imported ${result.count} of ${req.body.entries.length} entries` +
+      (departments.length ? ` (department ${departments.join(', ')})` : ''),
+  });
   res.json(result);
 });
 
