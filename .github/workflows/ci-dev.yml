@@ -30,6 +30,7 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           SMTP_SECURE: false
           SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          SMTP_SEND_AS_DOMAINS: ${{ secrets.SMTP_SEND_AS_DOMAINS }}
         run: |
           # Bring down any old containers, rebuild the images, and start the new ones
           docker compose down --remove-orphans
@@ -48,6 +49,9 @@ jobs:
           echo "SMTP_USER=$SMTP_USER" >> crms-backend/.env.docker
           echo "SMTP_PASS=$SMTP_PASS" >> crms-backend/.env.docker
           echo "SMTP_FROM=$SMTP_FROM" >> crms-backend/.env.docker
+          echo "SMTP_SEND_AS_DOMAINS=$SMTP_SEND_AS_DOMAINS" >> crms-backend/.env.docker
+          # Where links in notification emails point
+          echo "FRONTEND_URL=https://dev-crms.vjstartup.com" >> crms-backend/.env.docker
           
           # Export custom ports for the dev environment
           export BACKEND_PORT=6565

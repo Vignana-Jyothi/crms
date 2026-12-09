@@ -187,7 +187,7 @@ async function createBooking({ resourceId, bookingDate, startTime, endTime, purp
       // Send emails asynchronously
       notifications.notifyRequesterNewBooking(booking, requesterUser).catch(console.error);
       if (approverUser) {
-        notifications.notifyApproverActionRequired(booking, approverUser).catch(console.error);
+        notifications.notifyApproverActionRequired(booking, approverUser, requesterUser).catch(console.error);
       }
 
       return {
