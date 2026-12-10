@@ -12,7 +12,11 @@ FROM node:24-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-RUN apt-get update -y && apt-get install -y --no-install-recommends \
+# `upgrade` patches packages that ship preinstalled in the base image, which
+# `install` alone never touches — that is where image scanners find fixed
+# HIGH/CRITICAL CVEs. Build with `docker build --pull` to get a current base.
+RUN apt-get update -y && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
     openssl ca-certificates \
     python3 python3-pip python3-venv \
     tesseract-ocr tesseract-ocr-eng \
