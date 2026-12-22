@@ -33,8 +33,24 @@ async function getById(timetableId) {
   return item;
 }
 
+// Grid rows send '' for "not set"; the columns are nullable, and '' would break
+// the foreign key on resource_id.
+function text(value, maxLen) {
+  if (value === null || value === undefined) return null;
+  const trimmed = String(value).trim();
+  return trimmed === '' ? null : trimmed.slice(0, maxLen);
+}
+
+function toIntOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isInteger(n) ? n : null;
+}
+
 function toTimeValue(timeStr) {
   if (!timeStr) return null;
+  if (timeStr instanceof Date) return timeStr;
+  timeStr = String(timeStr);
   const match12h = timeStr.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
   if (match12h) {
     let hours = parseInt(match12h[1], 10);
@@ -143,20 +159,49 @@ async function batchCreate(entries) {
   }
 
   const processedEntries = entries.map(entry => {
-    const data = { ...entry };
-    if (data.startTime) data.startTime = toTimeValue(data.startTime);
-    if (data.endTime) data.endTime = toTimeValue(data.endTime);
-    // Remove the temporary 'id' field used by the frontend
-    if (data.id) delete data.id;
+    // Only real columns reach Prisma. The upload grid also carries helper fields
+    // (id, rawClassroom, rawFaculty, ...) and Prisma rejects the whole batch on
+    // an unknown key, so whitelist instead of spreading the row.
+    const data = {
+      dayOfWeek: text(entry.dayOfWeek, 10),
+      startTime: toTimeValue(entry.startTime),
+      endTime: toTimeValue(entry.endTime),
+      courseCode: text(entry.courseCode, 255),
+      courseName: text(entry.courseName, 500),
+      courseShortName: text(entry.courseShortName, 255),
+      section: text(entry.section, 20),
+      academicYear: text(entry.academicYear, 20),
+      studentYear: text(entry.studentYear, 20),
+      facultyName: text(entry.facultyName, 500),
+      resourceId: text(entry.resourceId, 20),
+      departmentId: toIntOrNull(entry.departmentId),
+      uploadedByUserId: toIntOrNull(entry.uploadedByUserId),
+    };
+
     // Unknown programs fall back to the column default (BTECH)
-    if (!PROGRAMS.includes(data.program)) delete data.program;
-    
+    if (PROGRAMS.includes(entry.program)) data.program = entry.program;
+
     if (shouldUnassignRoom(data.courseCode, data.courseName)) {
       data.resourceId = null;
     }
-    
+
     return data;
   });
+
+  // A room id that is not in the resource table would fail the foreign key and
+  // abort the import; drop it and keep the class instead.
+  const roomIds = [...new Set(processedEntries.map(e => e.resourceId).filter(Boolean))];
+  if (roomIds.length) {
+    const known = new Set(
+      (await prisma.resource.findMany({
+        where: { resourceId: { in: roomIds } },
+        select: { resourceId: true },
+      })).map(r => r.resourceId)
+    );
+    processedEntries.forEach(e => {
+      if (e.resourceId && !known.has(e.resourceId)) e.resourceId = null;
+    });
+  }
 
   return repo.batchCreate(processedEntries);
 }
