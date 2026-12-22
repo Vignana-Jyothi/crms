@@ -105,93 +105,74 @@ async function parseTextToTimetable(rawOutput, context) {
   const finalRecords = [];
   if (!parsedJson || parsedJson.length === 0) return finalRecords;
 
+  // Look-ups are per document, not per row: a multi-section timetable is hundreds of
+  // rows and this used to hit the database once per row for each of the three.
+  const normalize = (s) => (s || '').toString().replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const [departments, resourcesList, facultyList] = await Promise.all([
+    prisma.department.findMany(),
+    prisma.resource.findMany({
+      where: { resourceType: { typeName: { in: ['Classroom', 'Lab', 'Laboratory'], mode: 'insensitive' } } },
+    }),
+    require('../masterData/masterData.repository').listFaculty(),
+  ]);
+  const facultyNames = facultyList.map((f) => f.name).filter(Boolean);
+
+  const findDepartment = (val) => {
+    const n = normalize(val);
+    if (!n) return null;
+    const hit =
+      departments.find((d) => normalize(d.branchCode) === n || normalize(d.departmentName) === n) ||
+      departments.find((d) => normalize(d.branchCode) && n.startsWith(normalize(d.branchCode))) ||
+      departments.find((d) => normalize(d.departmentName).includes(n) || n.includes(normalize(d.branchCode)));
+    return hit ? hit.departmentId : null;
+  };
+
+  const findResource = (val) => {
+    const n = normalize(val);
+    if (!n) return null;
+    const hit = resourcesList.find((r) => normalize(r.resourceId) === n || normalize(r.resourceName) === n);
+    return hit ? hit.resourceId : null;
+  };
+
+  // One faculty name from the document -> the matching name on record, or the raw text.
+  const resolveFaculty = (val) => {
+    const trimmed = (val || '').trim();
+    if (!trimmed) return '';
+    const exact = facultyNames.find((f) => f.toLowerCase() === trimmed.toLowerCase());
+    if (exact) return exact;
+    const n = normalize(trimmed);
+    const sub = facultyNames.find((f) => normalize(f) === n) ||
+      facultyNames.find((f) => normalize(f).includes(n) || n.includes(normalize(f)));
+    return sub || trimmed;
+  };
+
   for (const page of parsedJson) {
     if (!page.rows || page.rows.length === 0) continue;
 
     for (const row of page.rows) {
-      // 1. Resolve Section
-      let metaSection = context.section || '';
-      if (!metaSection && row['Section']) {
-        metaSection = row['Section'].trim();
-      }
+      // The document is the evidence: a value read from it wins, and the screen's
+      // filters only fill in what the document does not say.
+      const metaSection = (row['Section'] || '').trim() || context.section || '';
+      const metaYear = String(row['Year'] || '').trim() || context.studentYear || '';
+      const metaDepartmentId = findDepartment(row['Dept']) || context.departmentId || null;
 
-      // 2. Resolve Year
-      let metaYear = context.studentYear || '';
-      if (!metaYear && row['Year']) {
-        metaYear = String(row['Year']).trim();
-      }
-
-      // 3. Resolve Department
-      let metaDepartmentId = context.departmentId || null;
-      if (!metaDepartmentId && row['Dept']) {
-        const val = row['Dept'].trim();
-        const dept = await prisma.department.findFirst({
-          where: {
-            OR: [
-              { departmentName: { equals: val, mode: 'insensitive' } },
-              { branchCode: { equals: val, mode: 'insensitive' } },
-              { departmentName: { contains: val, mode: 'insensitive' } },
-              { branchCode: { contains: val, mode: 'insensitive' } }
-            ]
-          }
-        });
-        if (dept) metaDepartmentId = dept.departmentId;
-      }
-
-      // 4. Resolve Classroom (Room No)
+      // Classroom: 'E-301 / E-302' is one lab in two rooms - map the first that is on record.
       let resourceId = null;
-      if (row['Classroom']) {
-        // If it extracted "E130 / E131", take the first one for mapping
-        const val = row['Classroom'].split('/')[0].trim();
-        if (val) {
-          const normalize = (s) => (s || '').replace(/[-\s]/g, '').toLowerCase();
-          const normVal = normalize(val);
-
-          const resourcesList = await prisma.resource.findMany({
-            where: {
-              resourceType: {
-                typeName: { in: ['Classroom', 'Lab', 'Laboratory'], mode: 'insensitive' }
-              }
-            }
-          });
-
-          const match = resourcesList.find(r => 
-            normalize(r.resourceId) === normVal || 
-            normalize(r.resourceName) === normVal
-          );
-
-          if (match) {
-            resourceId = match.resourceId;
-          }
-        }
+      for (const part of String(row['Classroom'] || '').split('/')) {
+        resourceId = findResource(part);
+        if (resourceId) break;
       }
 
-      // 5. Clean and Map Faculty Name
-      let facultyName = '';
-      if (row['Faculty']) {
-        const val = row['Faculty'].split('/')[0].trim();
-        
-        // Fetch the global faculty list dynamically from the repository
-        const facultyList = await require('../masterData/masterData.repository').listFaculty();
-        const facultyNames = facultyList.map(f => f.name);
+      // Faculty: keep every name the document lists, each snapped to the staff list.
+      const facultyName = String(row['Faculty'] || '')
+        .split('/')
+        .map(resolveFaculty)
+        .filter(Boolean)
+        .join(' / ');
 
-        const exactMatch = facultyNames.find(f => f.toLowerCase() === val.toLowerCase());
-        if (exactMatch) {
-          facultyName = exactMatch;
-        } else {
-          // Substring match to handle "M. Rakesh" vs "Mr. M. Rakesh"
-          const subMatch = facultyNames.find(f => 
-             f.toLowerCase().includes(val.toLowerCase()) || 
-             val.toLowerCase().includes(f.toLowerCase())
-          );
-          facultyName = subMatch ? subMatch : val;
-        }
-      }
-
-      // 6. Convert Time
       const convertTime = (timeStr) => {
         if (!timeStr) return '';
-        const match = timeStr.match(/(\d+):(\d+)\s*(AM|PM)/i);
+        const match = String(timeStr).match(/(\d+):(\d+)\s*(AM|PM)/i);
         if (match) {
           let h = parseInt(match[1], 10);
           const m = match[2];
@@ -210,13 +191,15 @@ async function parseTextToTimetable(rawOutput, context) {
         endTime: convertTime(row['End Time']),
         courseName: row['Subject'],
         courseShortName: row['Subject'],
+        courseCode: row['Course Code'] || '',
+        academicYear: row['Academic Year'] || '',
         section: metaSection,
         departmentId: metaDepartmentId,
         studentYear: metaYear,
-        facultyName: facultyName,
-        resourceId: resourceId,
+        facultyName,
+        resourceId,
         rawClassroom: row['Classroom'] || '',
-        rawFaculty: row['Faculty'] || ''
+        rawFaculty: row['Faculty'] || '',
       });
     }
   }

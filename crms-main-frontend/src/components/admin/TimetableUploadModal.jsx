@@ -27,9 +27,14 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
     setError('');
     if (!selectedFile) return;
 
-    const validTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/csv'];
-    if (!validTypes.includes(selectedFile.type) && !selectedFile.name.toLowerCase().endsWith('.csv')) {
-      setError('Please upload a PDF, Image (PNG, JPG), or CSV file.');
+    const validTypes = [
+      'application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/csv',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ];
+    const validExt = /\.(csv|docx|xlsx|xlsm|pdf|png|jpe?g|webp)$/i.test(selectedFile.name);
+    if (!validTypes.includes(selectedFile.type) && !validExt) {
+      setError('Please upload a Word (.docx), PDF, Excel, Image (PNG, JPG) or CSV file.');
       return;
     }
 
@@ -174,7 +179,7 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
                 ? 'Quickly add multiple classes to the schedule by filling out the table below.'
                 : extractedData 
                   ? 'Review and correct the extracted data below before saving to the database.'
-                  : 'Upload an image or PDF of a timetable to auto-extract the classes.'
+                  : 'Upload a Word (.docx), PDF, Excel, CSV or image timetable to auto-extract the classes. A Word or PDF file reads the real table structure, so it is far more accurate than a screenshot.'
               }
             </p>
           </div>
@@ -245,7 +250,7 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
                       <Upload size={32} />
                     </div>
                     <p className="font-medium text-navy">Drag & Drop your file here</p>
-                    <p className="text-sm mt-1">or click to browse</p>
+                    <p className="text-sm mt-1">.docx, .pdf, .xlsx, .csv or an image &mdash; or click to browse</p>
                     <p className="text-sm mt-2 flex items-center gap-1.5 text-slate-500">
                       <ImageIcon size={14} />
                       or press <kbd className="px-1.5 py-0.5 bg-slate-100 border border-line rounded text-xs font-sans font-medium text-navy">Ctrl</kbd>
@@ -262,7 +267,7 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
                       type="file" 
                       className="hidden" 
                       ref={fileInputRef}
-                      accept="application/pdf,image/png,image/jpeg,image/webp,text/csv,.csv"
+                      accept=".docx,.pdf,.xlsx,.xlsm,.csv,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp,text/csv"
                       onChange={(e) => {
                         if (e.target.files && e.target.files[0]) {
                           onFileSelect(e.target.files[0]);

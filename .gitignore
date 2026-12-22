@@ -58,3 +58,7 @@ crms-backend/seed_csvs.js
 crms-backend/test.js
 crms-backend/test_*.js
 crms-backend/eduprime_1st_year_timetable.txt
+
+# Python bytecode from the timetable extractor
+__pycache__/
+*.pyc
