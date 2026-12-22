@@ -33,11 +33,14 @@ import json
 import re
 import statistics
 import sys
+import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import numpy as np
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
+WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 TIME_RE = re.compile(r"(\d{1,2})\s*[.:]\s*(\d{2})\s*([AP])\.?\s*M", re.I)
 
@@ -153,7 +156,10 @@ def parse_lines(lines):
             m = re.match(r"^([^:]{2,40}?)\s*:\s*(.*)$", s)
             if m:
                 k, v = m.group(1).strip(), m.group(2).strip()
-                if not v and i + 1 < len(segs) and ":" not in segs[i + 1]:
+                # An empty value takes the next segment - unless that segment is itself
+                # a label ('Section:' stacked over 'Room No.' with the values alongside).
+                if (not v and i + 1 < len(segs) and ":" not in segs[i + 1]
+                        and not _is_label(segs[i + 1])):
                     v = segs[i + 1]
                     i += 1
                 meta[k] = v
@@ -296,7 +302,38 @@ def parse_courses(cells):
         for gi, rec in enumerate(recs):
             if rec:
                 tables[gi].append(rec)
-    return dict(tables=[t for t in tables if t], _header_r0=h0["r0"])
+    return dict(tables=[t for t in tables if t], _header_r0=h0["r0"],
+                _starts=starts, _names=names, _group_of=group_of)
+
+
+def _continue_courses(cells, prev):
+    """A course table that runs onto the next page arrives as its own block with no
+    'Course Code' header row of its own. Read it with the column names of the table it
+    continues, so its courses are not lost (and with them their faculty and rooms)."""
+    if not prev or not cells or "_starts" not in prev:
+        return None
+    body = [c for c in cells if c["text"].strip()]
+    starts = sorted({c["c0"] for c in body})
+    if not body or len(starts) != len(prev["_starts"]):
+        return None
+    # a continuation still starts each row with a course code - otherwise this is
+    # some other table that merely happens to have the same number of columns
+    first = [c["text"] for c in body if c["c0"] == starts[0]]
+    if not any(re.fullmatch(r"\d{2}[A-Z0-9]{5,9}", t.replace(" ", ""), re.I) for t in first):
+        return None
+
+    names, group_of = prev["_names"], prev["_group_of"]
+    tables = [[] for _ in range(max(group_of.values()) + 1)]
+    for r in sorted({c["r0"] for c in body}):
+        recs = [dict() for _ in tables]
+        for c in body:
+            if c["r0"] == r:
+                recs[group_of[starts.index(c["c0"])]][names[starts.index(c["c0"])]] = c["text"].strip()
+        for gi, rec in enumerate(recs):
+            if rec:
+                tables[gi].append(rec)
+    return dict(tables=[t for t in tables if t], _header_r0=min(c["r0"] for c in body),
+                _starts=starts, _names=names, _group_of=group_of, _continuation=True)
 
 
 def snap_to_known(text, known, cutoff=0.8):
@@ -316,11 +353,27 @@ def snap_to_known(text, known, cutoff=0.8):
 
 
 def cells_to_text_lines(cells):
+    """Grid row -> text segments. A header cell can stack several label/value pairs on
+    separate lines ('Regulation:' over 'Section:' beside 'R25' over 'B'), so cells that
+    kept their own lines are read line by line and zipped across the row."""
     rows = {}
     for c in cells:
         rows.setdefault(c["r0"], []).append(c)
-    return [[clean(c["text"]) for c in sorted(v, key=lambda c: c["c0"]) if c["text"].strip()]
-            for _, v in sorted(rows.items())]
+    out = []
+    for _, v in sorted(rows.items()):
+        cs = [c for c in sorted(v, key=lambda c: c["c0"]) if c["text"].strip()]
+        if not cs:
+            continue
+        sub = [c.get("_lines") or [c["text"]] for c in cs]
+        depth = max(len(x) for x in sub)
+        if depth == 1:
+            out.append([clean(c["text"]) for c in cs])
+            continue
+        for i in range(depth):
+            seg = [clean(x[i]) for x in sub if i < len(x) and clean(x[i])]
+            if seg:
+                out.append(seg)
+    return out
 
 
 def cells_to_matrix(cells):
@@ -344,7 +397,9 @@ def process_page(source, page, blocks, text_lines, excel_like=False):
     while queue:
         blk = queue.pop(0)
         tt = parse_timetable(blk)
-        ct = None if tt else parse_courses(blk)
+        ct = None if tt else (parse_courses(blk)
+                              or _continue_courses(blk, res["course_tables"][-1]
+                                                   if res["course_tables"] else None))
         found = tt or ct
         if found:
             hr = found["_header_r0"]
@@ -352,6 +407,13 @@ def process_page(source, page, blocks, text_lines, excel_like=False):
             if tt:
                 res["timetables"].append(tt)
                 queue.append([c for c in blk if c["r0"] >= tt["_last_r1"]])
+            elif ct.get("_continuation"):
+                prev = res["course_tables"][-1]
+                for gi, extra in enumerate(ct["tables"]):
+                    if gi < len(prev["tables"]):
+                        prev["tables"][gi] += extra
+                    else:
+                        prev["tables"].append(extra)
             else:
                 res["course_tables"].append(ct)
         elif blk:
@@ -543,9 +605,41 @@ def read_image(path, opts):
     return [process_page(path.name, 1, blocks, lines)]
 
 
+def group_by_timetable(source, items, preamble=None, excel_like=False):
+    """items: the document's blocks and text lines in reading order, as
+    ('tbl', cells) / ('lines', [segment, ...]).
+
+    Each class timetable starts a new group and keeps the course tables and text
+    that follow it, so a document holding several sections does not let the last
+    header's year / branch / section / room overwrite every other section's - and a
+    course table that spills onto the next page still reaches its own timetable."""
+    groups, cur, pre = [], None, list(preamble or [])
+    for kind, payload in items:
+        if kind == "tbl":
+            if not payload:
+                continue
+            if parse_timetable(payload):
+                cur = dict(blocks=[], lines=[])
+                groups.append(cur)
+            if cur is None:
+                pre.extend(cells_to_text_lines(payload))
+            else:
+                cur["blocks"].append(payload)
+        elif payload:
+            (cur["lines"] if cur else pre).append(payload)
+
+    if not groups:
+        blocks = [c for k, c in items if k == "tbl" and c]
+        lines = pre + [l for k, l in items if k == "lines" and l]
+        return [process_page(source, 1, blocks, lines, excel_like=excel_like)]
+    return [process_page(f"{source} [{i}]" if len(groups) > 1 else source, i,
+                         g["blocks"], pre + g["lines"], excel_like=excel_like)
+            for i, g in enumerate(groups, 1)]
+
+
 def read_pdf(path, opts):
     import pdfplumber
-    results = []
+    items = []
     with pdfplumber.open(str(path)) as pdf:
         for pno, page in enumerate(pdf.pages, 1):
             blocks, lines = [], []
@@ -576,8 +670,10 @@ def read_pdf(path, opts):
                 img = np.array(doc[pno - 1].render(scale=300 / 72).to_pil().convert("L"))
                 dbg = Path(opts.out) / f"{path.stem}_p{pno}_debug.png" if opts.debug else None
                 blocks, lines = ocr_image(img, opts.lang, opts.psm, dbg)
-            results.append(process_page(path.name, pno, blocks, lines))
-    return results
+            # Page order is reading order: a table that continues onto the next page
+            # must stay with the timetable it belongs to, not with the page number.
+            items += [("lines", l) for l in lines] + [("tbl", b) for b in blocks]
+    return group_by_timetable(path.name, items)
 
 
 def _rows_to_cells(rows, merged=None):
@@ -636,24 +732,128 @@ def read_csv(path, opts):
     return [process_page(path.name, 1, _split_blocks(cells), [], excel_like=True)]
 
 
+# --------------------------------------------------------------------------- Word (.docx)
+def _w(tag):
+    return WORD_NS + tag
+
+
+def _join_wrapped(parts):
+    """Join the paragraphs of one table cell. A value that wrapped mid-token - a course
+    code broken as '25PC1AM20' + '1' by a narrow column - is rejoined without the space;
+    everything else keeps one."""
+    parts = [p for p in parts if p]
+    if not parts:
+        return ""
+    glued = "".join(parts)
+    if len(parts) > 1 and re.fullmatch(r"\d{2}[A-Z0-9]{5,9}", glued, re.I):
+        return glued
+    return clean(" ".join(parts))
+
+
+def _docx_cell_paras(tc):
+    return [t for t in (clean("".join(n.text or "" for n in p.iter(_w("t"))))
+                        for p in tc.iter(_w("p"))) if t]
+
+
+def _docx_table_cells(tbl):
+    """One w:tbl -> grid cells. gridSpan is the horizontal merge (a subject over several
+    periods) and vMerge the vertical one (the LUNCH column), so merged cells come out
+    exact instead of being guessed from ruling lines."""
+    cells, open_vmerge = [], {}
+    for ri, tr in enumerate(tbl.findall(_w("tr"))):
+        col = 0
+        for tc in tr.findall(_w("tc")):
+            pr = tc.find(_w("tcPr"))
+            span, vmerge = 1, None
+            if pr is not None:
+                gs = pr.find(_w("gridSpan"))
+                if gs is not None:
+                    span = int(gs.get(_w("val")) or 1)
+                vm = pr.find(_w("vMerge"))
+                if vm is not None:
+                    vmerge = vm.get(_w("val")) or "continue"
+            paras = _docx_cell_paras(tc)
+            text = _join_wrapped(paras)
+            if vmerge == "continue" and col in open_vmerge:
+                anchor = cells[open_vmerge[col]]        # grow the cell this one continues
+                anchor["r1"] = ri + 1
+                if text:
+                    anchor["text"] = clean(anchor["text"] + " " + text)
+                    anchor["_lines"] += paras
+            else:
+                cells.append(dict(r0=ri, r1=ri + 1, c0=col, c1=col + span, text=text,
+                                  _lines=paras))
+                if vmerge == "restart":
+                    open_vmerge[col] = len(cells) - 1
+                else:
+                    open_vmerge.pop(col, None)
+            col += span
+    return [c for c in cells if c["text"]]
+
+
+def _docx_titles(z):
+    """The institution and department lines sit in the Word page header, never in the body."""
+    out = []
+    for name in sorted(n for n in z.namelist() if re.fullmatch(r"word/header\d*\.xml", n)):
+        try:
+            root = ET.fromstring(z.read(name))
+        except ET.ParseError:
+            continue
+        for p in root.iter(_w("p")):
+            t = clean("".join(n.text or "" for n in p.iter(_w("t"))))
+            # Word also stores the whole header glued into one run - keep the real lines.
+            if t and len(t) < 120 and t not in out:
+                out.append(t)
+    return out
+
+
+def read_docx(path, opts):
+    """Word timetables keep their true table structure, so they need no OCR at all and
+    merged cells are exact. A file holding several class timetables (one per section) is
+    split into one result per timetable, each carrying its own header block - otherwise
+    the last section's year/branch/room would overwrite every other section's."""
+    with zipfile.ZipFile(str(path)) as z:
+        try:
+            root = ET.fromstring(z.read("word/document.xml"))
+        except KeyError:
+            sys.exit(f"Not a Word document: {path}")
+        titles = _docx_titles(z)
+    body = root.find(_w("body"))
+    if body is None:
+        sys.exit(f"Not a Word document: {path}")
+
+    items = []
+    for child in body:
+        if child.tag == _w("tbl"):
+            items.append(("tbl", _docx_table_cells(child)))
+        elif child.tag == _w("p"):
+            t = clean("".join(n.text or "" for n in child.iter(_w("t"))))
+            if t:
+                items.append(("lines", [t]))
+    return group_by_timetable(path.name, items, preamble=[[t] for t in titles])
+
+
 def extract(path: Path, opts):
     ext = path.suffix.lower()
     if ext in IMG_EXT:
         return read_image(path, opts)
     if ext == ".pdf":
         return read_pdf(path, opts)
+    if ext == ".docx":
+        return read_docx(path, opts)
     if ext in (".xlsx", ".xlsm"):
         return read_excel(path, opts)
     if ext == ".csv":
         return read_csv(path, opts)
-    sys.exit(f"Unsupported file type: {ext}  (for .xls / .doc convert to .xlsx / .pdf first)")
+    sys.exit(f"Unsupported file type: {ext}  (for .xls / .doc convert to .docx / .pdf first)")
 
 
 
 # --------------------------------------------------------------------------- upload-form rows
 # Output columns match the scheduling form: Day | Start Time | End Time | Subject | Year | Dept |
 # Section | Faculty | Classroom
-ROW_COLS = ["Day", "Start Time", "End Time", "Subject", "Year", "Dept", "Section", "Faculty", "Classroom"]
+ROW_COLS = ["Day", "Start Time", "End Time", "Subject", "Year", "Dept", "Section", "Faculty", "Classroom",
+            "Course Code", "Academic Year"]
 _ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV"}
 
 
@@ -671,10 +871,17 @@ def _hhmm(m):
 
 
 def _year_from_text(text):
-    """Roman numeral (with typical OCR confusions) -> int, or None."""
+    """Roman numeral (with typical OCR confusions) -> int, or None.
+    Reads the leading token, so 'III B.Tech CSE' works as well as a bare 'III'."""
     t = re.sub(r"(?i)year|yr|semester|sem|[^a-z0-9|!]", "", text or "")
     if not t:
         return None
+    # 'IIBTECHCSE' -> 'II': take the leading roman-ish run when more text follows
+    lead = re.match(r"(?i)^([ivxIVXlL1|!tT]+)(?=[^ivx]|$)", t)
+    if lead and len(lead.group(1)) < len(t):
+        cand = lead.group(1)
+        if re.fullmatch(r"(?i)[ivx]+|[IiLl1|!tT]+", cand):
+            t = cand
     if t.lower() in ("m", "rn", "iii", "3"):
         return 3
     if t.lower() in ("iv", "4"):
@@ -720,9 +927,37 @@ def _section_from_text(text):
     return m.group(1).upper() if m else ""
 
 
+def _norm_academic_year(raw):
+    """'2026-2027' / '2026-27' / 'AY 2026 - 27' / '2026\u20132027' -> '2026-27'.
+    Only a 20xx..xx pair counts, so 'w.e.f: 07-12-26' can never be mistaken for one."""
+    m = re.search(r"(20\d{2})\s*[-\u2013\u2014/ ]\s*(\d{2,4})", clean(raw or ""))
+    if not m:
+        return ""
+    start, end = m.group(1), m.group(2)
+    if len(end) == 4:
+        end = end[2:]
+    if len(end) == 2 and int(end) != (int(start) + 1) % 100:
+        return ""          # not a consecutive academic-year pair
+    return f"{start}-{end}"
+
+
+def _detect_academic_year(meta, warn):
+    """Read it from the Academic Year field only - never from the effective date,
+    the regulation code or a year that happens to appear elsewhere."""
+    for k, v in meta.items():
+        if re.search(r"ac[a-z]*d[a-z]*mic\s*year|^ay\b", k, re.I):   # 'Acdamic Year' typo included
+            ay = _norm_academic_year(v)
+            if ay:
+                return ay, clean(v)
+            warn.append(f"Academic Year field reads {v!r}; could not normalise it.")
+            return "", clean(v)
+    warn.append("Academic Year not found in the header.")
+    return "", ""
+
+
 def _detect_year_dept_section(meta, opts, warn):
     get = lambda pat: next((v for k, v in meta.items() if re.search(pat, k, re.I)), "")
-    cls_y = _year_from_text(get(r"^(class|year)"))
+    cls_y = _year_from_text(get(r"^(class|year)\b(?!\s*co[\-\s]?ord)"))
     sem = _year_from_text(get(r"sem"))
     sem_y = (sem + 1) // 2 if sem else None
     # roman numerals are the least reliable OCR text: trust "II/III/IV" over a lone stroke
@@ -731,9 +966,14 @@ def _detect_year_dept_section(meta, opts, warn):
         warn.append(f"Year: class reads as year {cls_y} but semester implies {sem_y}; used {year}. Verify or use --year.")
     if not year:
         warn.append("Year not detected (use --year).")
-    branch = get(r"branch|programme")
-    words = [w for w in get(r"branch").split() if w.lower() not in {"and", "of", "the", "&"}]
-    dept = opts.dept or ("".join(w[0] for w in words).upper() if len(words) > 1 else branch)
+    # Branch is the department; Programme ('B.Tech') is only a fallback, never preferred.
+    branch = clean(get(r"branch") or get(r"programme"))
+    words = [w for w in branch.split() if w.isalpha() and len(w) > 1
+             and w.lower() not in {"and", "of", "the"}]
+    # 'Computer Science and Engineering' -> CSE, but an already-short code
+    # ('CSE - AIML', 'CSE-IoT') is kept as written.
+    spell_out = len(words) > 1 and not all(w.isupper() for w in words)
+    dept = opts.dept or ("".join(w[0] for w in words).upper() if spell_out else branch)
     # Section, in order of trust: CLI/UI override -> labelled header value ->
     # a section named inside the class/branch line -> any header line that says
     # "Section X". Only then fall back to A, and say so.
@@ -746,7 +986,9 @@ def _detect_year_dept_section(meta, opts, warn):
                     (_SEC_PHRASE_RE.search(v) for v in meta.values()) if m), "")
     if not sec:
         sec = "A"  # a blank / "--" section means section A
-        warn.append("Section not found in the header; defaulted to A (use --section).")
+        raw = get(_SEC_WORD)
+        warn.append(f"Section field is blank ({raw!r}); read as A." if raw else
+                    "Section not found in the header; defaulted to A (use --section).")
     rm = next((v for k, v in meta.items() if difflib.SequenceMatcher(None, k.lower(), "room no").ratio() > 0.6), "")
     room = opts.room or rm
     yr = "" if not year else (_ROMAN[year] if opts.year_fmt == "roman" else str(year))
@@ -754,15 +996,65 @@ def _detect_year_dept_section(meta, opts, warn):
 
 
 def _looks_like_room(v):
-    """E105 / E131(wed)/ E102(thus) - even with OCR digit confusions (E1O5, E13i)."""
-    return bool(re.match(r"^[A-Z\u00a3\u20ac]\s?[0-9iIlLoOsS]{2,3}\s*([\(\{\[][A-Za-z]{2,5}[\)\}\]])?\s*(/|$)", v.strip())
+    """E105 / E-339 / E 339 / E131(wed)/ E102(thus) - even with OCR digit confusions (E1O5, E13i)."""
+    return bool(re.match(r"^[A-Z\u00a3\u20ac]{1,3}[\s.\-]?[0-9iIlLoOsS]{2,4}\s*"
+                         r"([\(\{\[][A-Za-z]{2,5}[\)\}\]])?\s*(/|$)", v.strip())
                 and len(v) < 45 and not re.search(r"[a-z]{6,}", v))
 
 
+_ROOM_PART_RE = re.compile(r"^([A-Za-z\u00a3\u20ac]{1,3})?[\s.\-]*([0-9iIlLoOsS]{2,4})\s*"
+                           r"(?:[\(\{\[]\s*([A-Za-z]{2,6})\s*[\)\}\]])?$")
+
+
+def _parse_rooms(room_str):
+    """'E-301/302' -> [('E-301',''), ('E-302','')];  'E131(wed)/E102(thus)' -> day-tagged rooms.
+    The block prefix is kept (never stripped) and carries over to a bare number after '/',
+    which is how a two-room lab is written. A named room ('K.S AUDI') is passed through."""
+    if not room_str:
+        return []
+    fix = str.maketrans("iIlLoOsS", "11110055")
+    out, prefix = [], ""
+    for part in re.split(r"\s*/\s*", str(room_str)):
+        part = clean(part)
+        if not part:
+            continue
+        m = _ROOM_PART_RE.match(part)
+        if not m:
+            out.append((part, ""))
+            continue
+        pre, num, tag = m.group(1), m.group(2).translate(fix), (m.group(3) or "")
+        if pre:
+            prefix = pre.upper().replace("\u00a3", "E").replace("\u20ac", "E")
+        out.append((f"{prefix}-{num}" if prefix else num, tag.lower()[:3]))
+    return out
+
+
+def _dominant_room_prefix(rooms):
+    """The one block letter used by every prefixed room in this document, if there is
+    exactly one. Lets a bare '230/231' be read as E-230/E-231 on the document's own
+    evidence rather than on a hardcoded campus rule."""
+    pres = {r.split("-")[0] for r in rooms if re.fullmatch(r"[A-Z]{1,3}-\d{2,4}", r)}
+    return next(iter(pres)) if len(pres) == 1 else ""
+
+
+def _mend_wrapped_name(name):
+    """A narrow column wraps a name mid-word ('Mr.U.Veeres' + 'h' -> 'Mr.U.Veeres h').
+    Only a trailing 1-2 letter lowercase fragment is pulled back, so initials
+    ('Ms.K.B Anusha') and real words are left alone."""
+    return re.sub(r"(?<=[a-z])\s+([a-z]{1,2})$", r"\1", name)
+
+
 def _split_faculty(text):
+    """Split only on a genuine separator; never on spaces, so 'Ms.K.B Anusha' stays whole."""
     parts = re.split(r"\s*/\s*|\s*;\s*|\s+and\s+|\s*&\s*", text or "")
-    return [re.sub(r"\s+", " ", p).strip(" ,.") if not re.search(r"\.$", p.strip()) else p.strip()
-            for p in parts if p.strip(" ,.")]
+    out = []
+    for p in parts:
+        p = p.strip()
+        if not p.strip(" ,."):
+            continue
+        p = re.sub(r"\s+", " ", p).strip(" ,.") if not re.search(r"\.$", p) else p
+        out.append(_mend_wrapped_name(p))
+    return list(dict.fromkeys(out))
 
 
 def _classify_record(rec):
@@ -789,36 +1081,72 @@ def _course_index(res):
             info = _classify_record(rec)
             name = info.get("name", "")
             keys = set()
-            m = re.search(r"\(([^)]{2,25})\)\s*$", name)
+            # '(ML LAB)' at the end; brackets may be mistyped or OCR-doubled ('()ACD)')
+            m = re.search(r"[\(\)\[\]\{\}]\s*([A-Za-z0-9 &/.\-]{2,25}?)\s*[\)\]\}]\s*$", name)
             if m:
                 keys.add(_norm(m.group(1)))
-            words = [w for w in re.sub(r"\(.*?\)", "", name).split() if w.lower() not in {"and", "of", "the", "for", "&"}]
+            bare = re.sub(r"[\(\[\{].*?$", "", name)
+            lab = bool(re.search(r"(?i)\blab(oratory)?\b\s*$", bare))
+            words = [w for w in re.sub(r"(?i)\blab(oratory)?\b\s*$", "", bare).split()
+                     if w.lower() not in {"and", "of", "the", "for", "&"}]
             if 2 <= len(words) <= 4:
-                keys.add(_norm("".join(w[0] for w in words)))
+                acr = _norm("".join(w[0] for w in words))
+                keys.add(acr)
+                if lab:     # 'Kinematics and Dynamics of Robots Laboratory' -> 'KDR LAB'
+                    keys.add(_norm(acr + "LAB"))
             for k in keys:
                 idx.setdefault(k, info)
     return idx
 
 
-def _room_for_day(room_str, day, default=""):
-    """'E131(wed)/ E102(thus)' + 'Wednesday' -> 'E131'.  Untagged rooms apply to every day."""
-    if not room_str:
+def _room_for_day(room_str, day, default="", prefix=""):
+    """'E131(wed)/ E102(thus)' + 'Wednesday' -> 'E131'. Untagged rooms apply to every day,
+    and a course taught in two rooms keeps both ('E-301 / E-302')."""
+    rooms = _parse_rooms(room_str)
+    if not rooms:
         return default
-    fix = str.maketrans("iIlLoOsS", "11110055")
-    found = re.findall(r"([A-Z][0-9]{2}[0-9iIlLoOsS])\s*(?:[\(\{\[]\s*([A-Za-z]+)\s*[\)\}\]\]])?", room_str)
-    tagged = [(r.translate(fix), t.lower()[:3]) for r, t in found if t]
-    untagged = [r.translate(fix) for r, t in found if not t]
-    for r, t in tagged:
-        if t == day.lower()[:3]:
+    if prefix:
+        rooms = [(f"{prefix}-{r}" if re.fullmatch(r"\d{2,4}", r) else r, t) for r, t in rooms]
+    for r, t in rooms:
+        if t and t == day.lower()[:3]:
             return r
-    if tagged:
+    if any(t for _, t in rooms):
         return ""  # course has day-specific rooms and none is for this day
-    return untagged[0] if untagged else default
+    return " / ".join(dict.fromkeys(r for r, _ in rooms))
 
 
 def build_rows(res, opts, warn):
+    warn_from = len(warn)      # the caller accumulates across timetables; ours start here
     year, dept, sec, default_room = _detect_year_dept_section(res["metadata"], opts, warn)
+    acad_year, acad_raw = _detect_academic_year(res["metadata"], warn)
+    res["header"] = {
+        "institution": next((t for t in res["titles"] if re.search(r"institute|college|university", t, re.I)), ""),
+        "department": re.sub(r"(?i)\s*class\s*time\s*table\s*$", "", next(
+            (t for t in res["titles"] if re.search(r"department", t, re.I)), "")).strip(),
+        "academic_year": acad_year, "academic_year_raw": acad_raw,
+        "regulation": clean(next((v for k, v in res["metadata"].items()
+                                  if re.search(r"regulation", k, re.I)), "")),
+        "programme": clean(next((v for k, v in res["metadata"].items()
+                                 if re.search(r"programme|program\b", k, re.I)), "")),
+        "branch": clean(next((v for k, v in res["metadata"].items() if re.search(r"branch", k, re.I)), "")),
+        "section": sec, "class_year": clean(next((v for k, v in res["metadata"].items()
+                                                  if re.search(r"^class\b(?!\s*co[\-\s]?ord)", k, re.I)), "")),
+        "semester": clean(next((v for k, v in res["metadata"].items() if re.search(r"semester", k, re.I)), "")),
+        "effective_date": clean(next((v for k, v in res["metadata"].items()
+                                      if re.search(r"w\.?\s*e\.?\s*f", k, re.I)), "")),
+        "main_room_number": " / ".join(r for r, _ in _parse_rooms(default_room)) or clean(default_room),
+        "dept_code": dept, "student_year": year,
+    }
     idx = _course_index(res)
+
+    # A bare '230/231' takes the block letter every other room in this document uses.
+    prefix = _dominant_room_prefix([r for info in idx.values()
+                                    for r, _ in _parse_rooms(info.get("room", ""))])
+    bare = {o for o, info in idx.items()
+            if any(re.fullmatch(r"\d{2,4}", r) for r, _ in _parse_rooms(info.get("room", "")))}
+    if bare and prefix:
+        warn.append(f"Room(s) written without a block letter were read as {prefix}-nnn "
+                    f"(every other room in this file uses {prefix}).")
     acts = set(res.get("_activities", []))
     rows = []
     for tt in res["timetables"]:
@@ -832,13 +1160,14 @@ def build_rows(res, opts, warn):
                     s0, e0 = _mins(st), _mins(en)
                     if s0 is not None and (e0 is None or e0 <= s0):
                         e0 = (s0 + 60) if e0 is None else e0 + 720  # "12:00 AM" typo -> 12:00 (noon)
-                    facs, rooms, subj = [], [], []
+                    facs, rooms, subj, codes = [], [], [], []
                     for o in e["options"]:
                         info = idx.get(_norm(o))
                         subj.append(o)
                         if info:
                             facs.append(_split_faculty(info.get("faculty", "")))
-                            rooms.append(_room_for_day(info.get("room", ""), day, default_room))
+                            codes.append(re.sub(r"\s+", "", info.get("code", "")))
+                            rooms.append(_room_for_day(info.get("room", ""), day, default_room, prefix))
                             if not info.get("faculty"):
                                 warn.append(f"{o}: faculty not found in course table")
                             if not rooms[-1]:
@@ -846,23 +1175,44 @@ def build_rows(res, opts, warn):
                         else:
                             facs.append([])
                             rooms.append("")
+                            codes.append("")
                             if _norm(o) not in {_norm(a) for a in acts}:
                                 warn.append(f"{day} {st}: no course match for '{o}' (faculty/room left blank)")
                     if opts.merge_options:  # single row, names joined with ' / '
                         variants = [(" / ".join(subj), " / ".join(f for fl in facs for f in fl),
-                                     " / ".join(r for r in rooms if r))]
-                    else:                   # one row per subject option and per faculty (default)
-                        variants = [(o, f, r) for o, fl, r in zip(subj, facs, rooms) for f in (fl or [""])]
-                    for sb, fc, rm in variants:
+                                     " / ".join(r for r in rooms if r), " / ".join(c for c in codes if c))]
+                    elif opts.split_faculty:   # one row per subject option AND per faculty
+                        variants = [(o, f, r, c) for o, fl, r, c in zip(subj, facs, rooms, codes)
+                                    for f in (fl or [""])]
+                    else:                   # default: one row per subject option, faculty joined -
+                        # a lab taught by four staff is one class, not four.
+                        variants = [(o, " / ".join(fl), r, c) for o, fl, r, c in zip(subj, facs, rooms, codes)]
+                    for sb, fc, rm, cd in variants:
                         rows.append({"Day": day, "Start Time": _hhmm(s0) if s0 is not None else st,
                                      "End Time": _hhmm(e0) if e0 is not None else en, "Subject": sb,
-                                     "Year": year, "Dept": dept, "Section": sec, "Faculty": fc, "Classroom": rm})
+                                     "Year": year, "Dept": dept, "Section": sec, "Faculty": fc, "Classroom": rm,
+                                     "Course Code": cd, "Academic Year": acad_year})
     seen, out = set(), []
     for r in rows:
         key = tuple(r.values())
         if key not in seen:
             seen.add(key)
             out.append(r)
+
+    # What the caller can trust without re-reading the document.
+    activity = {_norm(a) for a in acts} | {"LUNCH"}
+    teaching = [r for r in out if _norm(r["Subject"]) not in activity]
+    cols = res["timetables"][0]["columns"] if res["timetables"] else []
+    res["validation"] = {
+        "academic_year_verified": bool(acad_year),
+        "faculty_verified": bool(teaching) and all(r["Faculty"] for r in teaching),
+        "room_numbers_verified": bool(teaching) and all(r["Classroom"] for r in teaching),
+        "table_structure_verified": bool(cols) and len([c for c in cols if not c["is_break"]]) >= 4
+                                    and all(c["period"] for c in cols if not c["is_break"])
+                                    and len(res["timetables"][0]["days"]) >= 5,
+        "section_verified": not any("Section" in w for w in warn[warn_from:]),
+        "rows": len(out), "unresolved_subjects": sorted({r["Subject"] for r in teaching if not r["Faculty"]}),
+    }
     return out
 
 
@@ -983,7 +1333,9 @@ def main():
     ap.add_argument("--room", help="default classroom when a course has none (default: header 'Room No')")
     ap.add_argument("--year-fmt", choices=["num", "roman"], default="num", help="Year column format: 2 or II")
     ap.add_argument("--merge-options", action="store_true",
-                    help="keep 'A / B' cells as ONE row (default: one row per subject and per faculty)")
+                    help="keep 'A / B' cells as ONE row (default: one row per subject option)")
+    ap.add_argument("--split-faculty", action="store_true",
+                    help="one row per faculty member (default: a course's faculty share one row)")
     ap.add_argument("--per-period", action="store_true", help="lab blocks spanning periods -> one row per period")
     ap.add_argument("--print", action="store_true", help="print the JSON result to stdout")
     opts = ap.parse_args()
