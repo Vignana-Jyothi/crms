@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Upload, X, FileText, Image as ImageIcon, Check, Loader2, AlertCircle, Edit2, Trash2 } from 'lucide-react';
 import { timetableApi } from '../../api/endpoints';
 import { DEFAULT_PROGRAM } from '../../constants/programs';
@@ -7,6 +7,7 @@ import TimeSelect from '../common/TimeSelect';
 
 export default function TimetableUploadModal({ isOpen, onClose, contextFilters, onSaveSuccess, initialMode = 'upload', departments = [], resources = [], facultyList = [], isInline = false }) {
   const [file, setFile] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
   const [error, setError] = useState('');
@@ -22,6 +23,54 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
 
   const fileInputRef = useRef(null);
 
+  const onFileSelect = (selectedFile) => {
+    setError('');
+    if (!selectedFile) return;
+
+    const validTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/csv'];
+    if (!validTypes.includes(selectedFile.type) && !selectedFile.name.toLowerCase().endsWith('.csv')) {
+      setError('Please upload a PDF, Image (PNG, JPG), or CSV file.');
+      return;
+    }
+
+    setFile(selectedFile);
+  };
+
+  // Ctrl+V / Cmd+V anywhere in the open upload step drops a clipboard screenshot
+  // straight into the picker, so a snipped timetable never has to be saved first.
+  useEffect(() => {
+    if (!isOpen || extractedData) return undefined;
+
+    const handlePaste = (event) => {
+      const items = Array.from(event.clipboardData?.items || []);
+      const imageItem = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'));
+      if (!imageItem) return;
+
+      const blob = imageItem.getAsFile();
+      if (!blob) return;
+
+      event.preventDefault();
+      const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      onFileSelect(new File([blob], `pasted-screenshot-${stamp}.${ext}`, { type: blob.type }));
+    };
+
+    document.addEventListener('paste', handlePaste);
+    return () => document.removeEventListener('paste', handlePaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, extractedData]);
+
+  // Thumbnail for the chosen/pasted image, so a wrong screenshot is caught before extracting.
+  useEffect(() => {
+    if (!file || !file.type.startsWith('image/')) {
+      setPreviewUrl('');
+      return undefined;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
   if (!isOpen) return null;
 
   const resetState = () => {
@@ -35,19 +84,6 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
   const handleClose = () => {
     resetState();
     onClose();
-  };
-
-  const onFileSelect = (selectedFile) => {
-    setError('');
-    if (!selectedFile) return;
-    
-    const validTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/csv'];
-    if (!validTypes.includes(selectedFile.type) && !selectedFile.name.toLowerCase().endsWith('.csv')) {
-      setError('Please upload a PDF, Image (PNG, JPG), or CSV file.');
-      return;
-    }
-    
-    setFile(selectedFile);
   };
 
   const handleExtract = async () => {
@@ -183,9 +219,17 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
               >
                 {file ? (
                   <div className="flex flex-col items-center text-green-600">
-                    <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mb-4">
-                      <Check size={32} />
-                    </div>
+                    {previewUrl ? (
+                      <img
+                        src={previewUrl}
+                        alt="Pasted timetable preview"
+                        className="max-h-40 w-auto rounded-lg border border-green-200 shadow-sm mb-4 bg-white"
+                      />
+                    ) : (
+                      <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mb-4">
+                        <Check size={32} />
+                      </div>
+                    )}
                     <p className="font-semibold">{file.name}</p>
                     <p className="text-sm text-green-600/70 mt-1">{(file.size / 1024 / 1024).toFixed(2)} MB</p>
                     <button 
@@ -202,7 +246,13 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
                     </div>
                     <p className="font-medium text-navy">Drag & Drop your file here</p>
                     <p className="text-sm mt-1">or click to browse</p>
-                    <button 
+                    <p className="text-sm mt-2 flex items-center gap-1.5 text-slate-500">
+                      <ImageIcon size={14} />
+                      or press <kbd className="px-1.5 py-0.5 bg-slate-100 border border-line rounded text-xs font-sans font-medium text-navy">Ctrl</kbd>
+                      +<kbd className="px-1.5 py-0.5 bg-slate-100 border border-line rounded text-xs font-sans font-medium text-navy">V</kbd>
+                      to paste a screenshot
+                    </p>
+                    <button
                       onClick={() => fileInputRef.current?.click()}
                       className="mt-6 px-6 py-2.5 bg-white border border-line shadow-sm rounded-xl text-sm font-medium text-navy hover:bg-slate-50 transition-colors"
                     >
@@ -390,7 +440,8 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
                             value={row.resourceId ? String(row.resourceId) : (row.rawClassroom ? `raw:${row.rawClassroom}` : '')}
                             onChange={(val) => {
                                if (val.startsWith('raw:')) return;
-                               handleRowChange(index, 'resourceId', val ? parseInt(val) : '');
+                               // Room ids are strings ("D 421"), never numbers - don't parseInt them.
+                               handleRowChange(index, 'resourceId', val || '');
                             }}
                             placeholder="No Room"
                             options={[

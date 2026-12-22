@@ -109,6 +109,26 @@ def words_to_lines(words, gap_factor=1.5):
 _LABELS = ["academic year", "regulation", "section", "programme", "class", "room no", "semester", "branch",
            "w e f", "department", "year"]
 
+# Header labels that may start a new "Label: value" pair inside one OCR segment.
+# "section" is spelled loosely because l/1/| and o/0 are the usual OCR confusions.
+_PAIR_RE = re.compile(
+    r"\b(academic\s*year|regulation|sect?[il1|]?[o0]ns?|programme|program|class|room\s*n[o0]|"
+    r"semester|sem|branch|department|dept|year|w\.?\s*e\.?\s*f\.?)\s*:\s*", re.I)
+
+
+def _split_known_pairs(s):
+    """'Class: III B.Tech  Section: B  Room No: E130' -> three (label, value) pairs.
+
+    OCR (and a pasted screenshot with a tight header row) often merges a whole
+    header line into one segment, which used to swallow 'Section' into the value
+    of the label before it. Only well-known labels open a new pair, so a value
+    that merely contains a colon is left intact."""
+    hits = list(_PAIR_RE.finditer(s))
+    if len(hits) < 2:
+        return []
+    return [(h.group(1).strip(), s[h.end():(nxt.start() if nxt else len(s))].strip())
+            for h, nxt in zip(hits, hits[1:] + [None])]
+
 
 def _is_label(s):
     t = re.sub(r"[^a-z ]", " ", s.lower()).split()
@@ -123,6 +143,13 @@ def parse_lines(lines):
         i = 0
         while i < len(segs):
             s = segs[i]
+            pairs = _split_known_pairs(s)
+            if pairs:
+                for k, v in pairs:
+                    if v:
+                        meta[k] = v
+                i += 1
+                continue
             m = re.match(r"^([^:]{2,40}?)\s*:\s*(.*)$", s)
             if m:
                 k, v = m.group(1).strip(), m.group(2).strip()
@@ -657,6 +684,42 @@ def _year_from_text(text):
     return None
 
 
+_SEC_WORD = r"sect?[il1|]?[o0]ns?"          # Section / Sectlon / Secti0n / Sections
+_SEC_PHRASE_RE = re.compile(rf"(?i)\b(?:{_SEC_WORD}|sec)\b\s*[:\-]?\s*([A-Za-z][0-9]?)\b")
+# labels that can trail a section value when the header row was read as one string
+_SEC_STOP_RE = re.compile(r"(?i)\b(room|w\.?\s*e\.?\s*f|regulation|semester|sem|branch|programme|"
+                          r"program|academic|class|year|department|dept)\b")
+
+
+def _clean_section(raw):
+    """Header value -> bare section. 'Sec-B', 'CSE - B', 'B Room No E130', 'A & B' -> 'B'/'B'/'B'/'A & B'.
+    Returns "" when the header carries no section at all (blank, '--', 'N/A')."""
+    v = clean(raw or "")
+    v = re.sub(rf"(?i)\b(?:{_SEC_WORD}|sec)\b[.:]?", " ", v)   # drop the label if it came along
+    stop = _SEC_STOP_RE.search(v)
+    if stop:
+        v = v[:stop.start()]
+    v = clean(v).strip(" .:;,|/-\u2013\u2014")
+    if v.lower() in ("", "-", "--", "---", "na", "n/a", "nil", "none"):
+        return ""
+    # A section is a short token (A, B, A1); drop surrounding words like "CSE".
+    toks = re.findall(r"\b([A-Za-z][0-9]?)\b", v)
+    if toks:
+        return " & ".join(dict.fromkeys(t.upper() for t in toks))
+    return v[:20]
+
+
+def _section_from_text(text):
+    """Pull a section out of a line that is not labelled 'Section:' -
+    'III B.Tech CSE - C' / 'II CSE Section B' -> 'C' / 'B'."""
+    t = clean(text or "")
+    m = _SEC_PHRASE_RE.search(t)
+    if m:
+        return m.group(1).upper()
+    m = re.search(r"[-\u2013\u2014/]\s*([A-Za-z][0-9]?)\s*$", t)
+    return m.group(1).upper() if m else ""
+
+
 def _detect_year_dept_section(meta, opts, warn):
     get = lambda pat: next((v for k, v in meta.items() if re.search(pat, k, re.I)), "")
     cls_y = _year_from_text(get(r"^(class|year)"))
@@ -671,9 +734,19 @@ def _detect_year_dept_section(meta, opts, warn):
     branch = get(r"branch|programme")
     words = [w for w in get(r"branch").split() if w.lower() not in {"and", "of", "the", "&"}]
     dept = opts.dept or ("".join(w[0] for w in words).upper() if len(words) > 1 else branch)
-    sec = (opts.section or get(r"section")).strip()
-    if sec in ("", "-", "--", "---", "\u2014", "\u2013", "NA", "N/A"):
+    # Section, in order of trust: CLI/UI override -> labelled header value ->
+    # a section named inside the class/branch line -> any header line that says
+    # "Section X". Only then fall back to A, and say so.
+    sec = _clean_section(opts.section or get(_SEC_WORD))
+    if not sec:
+        sec = next((x for x in (_section_from_text(v) for k, v in meta.items()
+                                if re.search(r"class|branch|programme|program", k, re.I)) if x), "")
+    if not sec:
+        sec = next((m.group(1).upper() for m in
+                    (_SEC_PHRASE_RE.search(v) for v in meta.values()) if m), "")
+    if not sec:
         sec = "A"  # a blank / "--" section means section A
+        warn.append("Section not found in the header; defaulted to A (use --section).")
     rm = next((v for k, v in meta.items() if difflib.SequenceMatcher(None, k.lower(), "room no").ratio() > 0.6), "")
     room = opts.room or rm
     yr = "" if not year else (_ROMAN[year] if opts.year_fmt == "roman" else str(year))
