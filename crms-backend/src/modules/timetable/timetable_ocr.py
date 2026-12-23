@@ -114,9 +114,20 @@ _LABELS = ["academic year", "regulation", "section", "programme", "class", "room
 
 # Header labels that may start a new "Label: value" pair inside one OCR segment.
 # "section" is spelled loosely because l/1/| and o/0 are the usual OCR confusions.
+# The lookbehind is deliberately only for lowercase: a header run together by the
+# document itself ('...2025-2026Programme:B.Tech -Minor in AIMLBranch:A I M L')
+# butts a label straight against a digit or a run of capitals, so requiring a word
+# boundary would miss every pair after the first. A label still has to be followed
+# by a colon, so a lowercase word ending in one of these names is left alone.
+# (?-i:...) keeps the lookbehind case-sensitive: under re.I a bare [a-z] would match
+# capitals too and block 'AIMLBranch:', which is exactly the join we need to split.
 _PAIR_RE = re.compile(
-    r"\b(academic\s*year|regulation|sect?[il1|]?[o0]ns?|programme|program|class|room\s*n[o0]|"
+    r"(?-i:(?<![a-z]))(academic\s*year|regulation|sect?[il1|]?[o0]ns?|programme|program|class|room\s*n[o0]|"
     r"semester|sem|branch|department|dept|year|w\.?\s*e\.?\s*f\.?)\s*:\s*", re.I)
+
+# 'B.Tech - Minor in AIML' -> a minor, in AIML. The subject carries the owning
+# department, which is what the classes have to be filed under.
+_MINOR_RE = re.compile(r"minor\s*(?:in|of|:)?\s*([A-Za-z][A-Za-z0-9 &.\-]{1,29})", re.I)
 
 
 def _split_known_pairs(s):
@@ -853,7 +864,7 @@ def extract(path: Path, opts):
 # Output columns match the scheduling form: Day | Start Time | End Time | Subject | Year | Dept |
 # Section | Faculty | Classroom
 ROW_COLS = ["Day", "Start Time", "End Time", "Subject", "Year", "Dept", "Section", "Faculty", "Classroom",
-            "Course Code", "Academic Year"]
+            "Course Code", "Academic Year", "Program"]
 _ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV"}
 
 
@@ -955,19 +966,37 @@ def _detect_academic_year(meta, warn):
     return "", ""
 
 
-def _detect_year_dept_section(meta, opts, warn):
+def _detect_year_dept_section(meta, opts, warn, extra_lines=()):
     get = lambda pat: next((v for k, v in meta.items() if re.search(pat, k, re.I)), "")
     cls_y = _year_from_text(get(r"^(class|year)\b(?!\s*co[\-\s]?ord)"))
     sem = _year_from_text(get(r"sem"))
     sem_y = (sem + 1) // 2 if sem else None
+    # A layout that puts labels and values in separate text boxes arrives as loose
+    # lines, so 'Class:' can be empty while its value ('III Year') sits by itself
+    # further down. Read the year off such a line rather than giving up on it.
+    if not cls_y:
+        cls_y = next((y for y in (_year_from_text(l) for l in extra_lines
+                                  if re.search(r"\byears?\b", l, re.I)) if y), None)
     # roman numerals are the least reliable OCR text: trust "II/III/IV" over a lone stroke
     year = opts.year or (cls_y if cls_y and cls_y >= 2 else sem_y or cls_y)
     if opts.year is None and not (cls_y and cls_y >= 2) and cls_y and sem_y and cls_y != sem_y:
         warn.append(f"Year: class reads as year {cls_y} but semester implies {sem_y}; used {year}. Verify or use --year.")
     if not year:
         warn.append("Year not detected (use --year).")
+
+    # A minor is its own programme: the students come from other branches and sit it
+    # in an extra period, so its classes must not share an identity with the main
+    # timetable of the branch that teaches it.
+    programme = clean(get(r"programme|program\b"))
+    minor = _MINOR_RE.search(programme) or _MINOR_RE.search(" ".join(extra_lines))
+    program = "MINOR" if minor else ""
+
     # Branch is the department; Programme ('B.Tech') is only a fallback, never preferred.
     branch = clean(get(r"branch") or get(r"programme"))
+    if minor:
+        # 'Minor in AIML' names the department that owns the course; prefer it over a
+        # Branch field, which on these sheets repeats the same thing more loosely.
+        branch = clean(minor.group(1)) or branch
     words = [w for w in branch.split() if w.isalpha() and len(w) > 1
              and w.lower() not in {"and", "of", "the"}]
     # 'Computer Science and Engineering' -> CSE, but an already-short code
@@ -991,8 +1020,12 @@ def _detect_year_dept_section(meta, opts, warn):
                     "Section not found in the header; defaulted to A (use --section).")
     rm = next((v for k, v in meta.items() if difflib.SequenceMatcher(None, k.lower(), "room no").ratio() > 0.6), "")
     room = opts.room or rm
+    # Same split-text-box problem as the year: 'Room No:' can be empty with its value
+    # ('E-338') on a line of its own.
+    if not clean(room):
+        room = next((l for l in extra_lines if _looks_like_room(clean(l))), "")
     yr = "" if not year else (_ROMAN[year] if opts.year_fmt == "roman" else str(year))
-    return yr, dept, sec, room
+    return yr, dept, sec, room, program
 
 
 def _looks_like_room(v):
@@ -1179,7 +1212,11 @@ def _room_for_day(room_str, day, default="", prefix=""):
 
 def build_rows(res, opts, warn):
     warn_from = len(warn)      # the caller accumulates across timetables; ours start here
-    year, dept, sec, default_room = _detect_year_dept_section(res["metadata"], opts, warn)
+    # Titles and loose text are part of the header on sheets that keep labels and
+    # values in separate text boxes, so they are offered alongside the metadata.
+    header_lines = list(res.get("titles") or []) + list(res.get("other_text") or [])
+    year, dept, sec, default_room, program = _detect_year_dept_section(
+        res["metadata"], opts, warn, header_lines)
     acad_year, acad_raw = _detect_academic_year(res["metadata"], warn)
     res["header"] = {
         "institution": next((t for t in res["titles"] if re.search(r"institute|college|university", t, re.I)), ""),
@@ -1197,7 +1234,7 @@ def build_rows(res, opts, warn):
         "effective_date": clean(next((v for k, v in res["metadata"].items()
                                       if re.search(r"w\.?\s*e\.?\s*f", k, re.I)), "")),
         "main_room_number": " / ".join(r for r, _ in _parse_rooms(default_room)) or clean(default_room),
-        "dept_code": dept, "student_year": year,
+        "dept_code": dept, "student_year": year, "program": program,
     }
     idx, labels = _course_index(res)
 
@@ -1270,7 +1307,8 @@ def build_rows(res, opts, warn):
                         rows.append({"Day": day, "Start Time": _hhmm(s0) if s0 is not None else st,
                                      "End Time": _hhmm(e0) if e0 is not None else en, "Subject": sb,
                                      "Year": year, "Dept": dept, "Section": sec, "Faculty": fc, "Classroom": rm,
-                                     "Course Code": cd, "Academic Year": acad_year})
+                                     "Course Code": cd, "Academic Year": acad_year,
+                                     "Program": program})
     seen, out = set(), []
     for r in rows:
         key = tuple(r.values())

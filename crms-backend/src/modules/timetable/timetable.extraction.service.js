@@ -149,6 +149,18 @@ async function parseTextToTimetable(rawOutput, context) {
       if (near.length === 1) return near[0].departmentId;
     }
 
+    // A minor names its subject only ('Minor in AIML'), not the full branch code the
+    // department is filed under ('CSE-AIML'). Match the tail of a code when exactly one
+    // department ends that way; two letters would be too weak, so 'CSE-CS' and
+    // 'CSE-DS' are not reachable this way.
+    if (n.length >= 3) {
+      const tails = departments.filter((d) => {
+        const parts = String(d.branchCode || '').split(/[^A-Za-z0-9]+/).filter(Boolean);
+        return parts.length > 1 && normalize(parts[parts.length - 1]) === n;
+      });
+      if (tails.length === 1) return tails[0].departmentId;
+    }
+
     // Prefix matching comes last and takes the longest branch code, never the shortest:
     // every specialisation starts with 'CSE', so the short code would otherwise swallow
     // them all and file an IoT timetable under plain CSE.
@@ -213,6 +225,9 @@ async function parseTextToTimetable(rawOutput, context) {
       const metaSection = (row['Section'] || '').trim() || context.section || '';
       const metaYear = String(row['Year'] || '').trim() || context.studentYear || '';
       const metaDepartmentId = findDepartment(row['Dept']) || context.departmentId || null;
+      // 'B.Tech - Minor in AIML' is read off the sheet as MINOR. The document decides,
+      // the screen's programme filter only fills in what it does not say.
+      const metaProgram = (row['Program'] || '').trim().toUpperCase() || context.program || '';
 
       // Classroom: 'E-301 / E-302' is one lab in two rooms - map the first that is on record.
       let resourceId = null;
@@ -254,6 +269,7 @@ async function parseTextToTimetable(rawOutput, context) {
         section: metaSection,
         departmentId: metaDepartmentId,
         studentYear: metaYear,
+        ...(metaProgram ? { program: metaProgram } : {}),
         facultyName,
         resourceId,
         rawClassroom: row['Classroom'] || '',

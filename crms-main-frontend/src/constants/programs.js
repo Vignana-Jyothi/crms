@@ -2,6 +2,9 @@ export const PROGRAMS = [
   { value: 'BTECH', label: 'B.Tech', years: 4 },
   { value: 'MTECH', label: 'M.Tech', years: 2 },
   { value: 'MCA', label: 'MCA', years: 2 },
+  // A minor is taken alongside a B.Tech, in an extra period, so it has its own
+  // timetable and is picked here rather than mixed into the branch's own.
+  { value: 'MINOR', label: 'Minor', years: 4 },
 ];
 
 export const DEFAULT_PROGRAM = 'BTECH';
