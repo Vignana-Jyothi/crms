@@ -64,5 +64,6 @@ export const timetableApi = {
   extract: (formData) => client.post('/timetable/extract', formData, {
     headers: { 'Content-Type': 'multipart/form-data' }
   }).then((r) => r.data),
-  batch: (entries) => client.post('/timetable/batch', { entries }).then((r) => r.data),
+  batch: (entries, replaceExisting = false) =>
+    client.post('/timetable/batch', { entries, replaceExisting }).then((r) => r.data),
 };

@@ -1058,45 +1058,107 @@ def _split_faculty(text):
 
 
 def _classify_record(rec):
+    """Work out what each cell of a course row holds.
+
+    The column *header* is the strongest evidence, so it is read first. Sniffing
+    the value alone is not enough: OCR mangles the title on a name
+    ('Dr.K.Aruna Kumari' -> 'Or.kKAruna Kumari', 'DrA.Adithya Kashyap'), and a
+    name that no longer starts with a clean 'Mr.'/'Ms.' used to fall through and
+    be dropped, losing the faculty for that course. Value sniffing stays as the
+    fallback for tables whose header row is missing or unreadable."""
     info, rest = {}, []
     for k, v in rec.items():
-        if re.match(r"(?i)(mr|mrs|ms|dr|prof|smt|sri)\b[\s.,]", v + " "):
+        v = (v or "").strip()
+        if not v:
+            continue
+        key = re.sub(r"[^a-z]", "", (k or "").lower())   # 'Roo m No. (s)' -> 'roomnos'
+        if ("faculty" in key or "coordinator" in key) and "faculty" not in info:
             info["faculty"] = v
-        elif re.fullmatch(r"\d{2}[A-Z0-9]{5,8}", v.replace(" ", ""), re.I):
+        elif ("coursecode" in key or key == "code") and "code" not in info:
             info["code"] = v
-        elif "room" in k.lower() or _looks_like_room(v):
+        elif "room" in key and "room" not in info:
+            info["room"] = v
+        elif ("nameofthecourse" in key or "shortname" in key) and "name" not in info:
+            info["name"] = v
+        else:
+            rest.append((k, v))
+
+    unused = []
+    for k, v in rest:
+        if "faculty" not in info and re.match(r"(?i)(mr|mrs|ms|dr|prof|smt|sri)\b[\s.,]", v + " "):
+            info["faculty"] = v
+        elif "code" not in info and re.fullmatch(r"\d{2}[A-Z0-9]{5,8}", v.replace(" ", ""), re.I):
+            info["code"] = v
+        elif "room" not in info and ("room" in k.lower() or _looks_like_room(v)):
             info["room"] = v
         else:
-            rest.append(v)
-    if rest:
-        withshort = [v for v in rest if re.search(r"\([^)]{2,25}\)\s*$", v)]
-        info["name"] = withshort[0] if withshort else max(rest, key=len)
+            unused.append(v)
+
+    if "name" not in info and unused:
+        withshort = [v for v in unused if re.search(r"\([^)]{2,25}\)\s*$", v)]
+        info["name"] = withshort[0] if withshort else max(unused, key=len)
     return info
 
 
 def _course_index(res):
-    idx = {}
+    """Short name -> course info, plus the label each key was written as in the
+    course table (used when reporting a corrected subject back to the user)."""
+    idx, labels = {}, {}
     for ct in res["course_tables"]:
         for rec in (ct["tables"][0] if ct["tables"] else []):
             info = _classify_record(rec)
             name = info.get("name", "")
-            keys = set()
+            keys = {}
             # '(ML LAB)' at the end; brackets may be mistyped or OCR-doubled ('()ACD)')
             m = re.search(r"[\(\)\[\]\{\}]\s*([A-Za-z0-9 &/.\-]{2,25}?)\s*[\)\]\}]\s*$", name)
             if m:
-                keys.add(_norm(m.group(1)))
+                keys[_norm(m.group(1))] = m.group(1).strip()
             bare = re.sub(r"[\(\[\{].*?$", "", name)
             lab = bool(re.search(r"(?i)\blab(oratory)?\b\s*$", bare))
             words = [w for w in re.sub(r"(?i)\blab(oratory)?\b\s*$", "", bare).split()
                      if w.lower() not in {"and", "of", "the", "for", "&"}]
             if 2 <= len(words) <= 4:
-                acr = _norm("".join(w[0] for w in words))
-                keys.add(acr)
+                acr = "".join(w[0] for w in words).upper()
+                keys.setdefault(_norm(acr), acr)
                 if lab:     # 'Kinematics and Dynamics of Robots Laboratory' -> 'KDR LAB'
-                    keys.add(_norm(acr + "LAB"))
-            for k in keys:
+                    keys.setdefault(_norm(acr + "LAB"), acr + " LAB")
+            for k, label in keys.items():
                 idx.setdefault(k, info)
-    return idx
+                labels.setdefault(k, label)
+    return idx, labels
+
+
+def _one_edit_apart(a, b):
+    """True when a single insert, delete or substitution turns a into b."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    short, long = (a, b) if len(a) < len(b) else (b, a)
+    i = 0
+    while i < len(short) and short[i] == long[i]:
+        i += 1
+    return short[i:] == long[i + 1:]
+
+
+def _snap_subject(key, idx, seen_times, acts):
+    """A subject cell read from a scan can be one character off ('DAS' for 'DAA',
+    'SOA' for 'COA'). Correct it only against the course table *in this same
+    document*, and only on strong evidence, because a wrong correction is worse
+    than an unresolved cell:
+
+      * exactly one course is a single edit away - two candidates means guessing;
+      * the key is 3+ characters - one edit on a 2-letter code reaches an
+        unrelated course ('OB' is one edit from 'OS');
+      * the subject appears exactly once in the grid - OCR slips are sporadic, so
+        a subject written the same way several times was read correctly ('CCA'
+        twice is the activity, not a misread of 'COA');
+      * it is not one of the activities this document lists (LIB, ECA, SPORTS...).
+    """
+    if len(key) < 3 or seen_times.get(key, 0) != 1 or key in acts:
+        return None
+    near = [k for k in idx if len(k) >= 3 and _one_edit_apart(key, k)]
+    return near[0] if len(near) == 1 else None
 
 
 def _room_for_day(room_str, day, default="", prefix=""):
@@ -1137,7 +1199,7 @@ def build_rows(res, opts, warn):
         "main_room_number": " / ".join(r for r, _ in _parse_rooms(default_room)) or clean(default_room),
         "dept_code": dept, "student_year": year,
     }
-    idx = _course_index(res)
+    idx, labels = _course_index(res)
 
     # A bare '230/231' takes the block letter every other room in this document uses.
     prefix = _dominant_room_prefix([r for info in idx.values()
@@ -1148,6 +1210,15 @@ def build_rows(res, opts, warn):
         warn.append(f"Room(s) written without a block letter were read as {prefix}-nnn "
                     f"(every other room in this file uses {prefix}).")
     acts = set(res.get("_activities", []))
+    act_keys = {_norm(a) for a in acts}
+    # How often each subject is written across the grid, so a one-off reading can be
+    # told apart from one the document repeats (see _snap_subject).
+    seen_times = {}
+    for tt in res["timetables"]:
+        for entries in tt["days"].values():
+            for e in entries:
+                for o in e["options"]:
+                    seen_times[_norm(o)] = seen_times.get(_norm(o), 0) + 1
     rows = []
     for tt in res["timetables"]:
         per_time = {c["period"]: (c["start"], c["end"]) for c in tt["columns"] if not c["is_break"]}
@@ -1163,6 +1234,14 @@ def build_rows(res, opts, warn):
                     facs, rooms, subj, codes = [], [], [], []
                     for o in e["options"]:
                         info = idx.get(_norm(o))
+                        if info is None:
+                            hit = _snap_subject(_norm(o), idx, seen_times, act_keys)
+                            if hit:
+                                info = idx[hit]
+                                warn.append(f"{day} {st}: '{o}' read as '{labels.get(hit, hit)}' "
+                                            f"(one letter off the only near match in this file's "
+                                            f"course table)")
+                                o = labels.get(hit, o)
                         subj.append(o)
                         if info:
                             facs.append(_split_faculty(info.get("faculty", "")))

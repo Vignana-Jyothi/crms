@@ -153,7 +153,7 @@ async function create(data) {
   return repo.create(data);
 }
 
-async function batchCreate(entries) {
+async function batchCreate(entries, { replaceExisting = false } = {}) {
   if (!entries || !Array.isArray(entries)) {
     throw ApiError.badRequest('Entries must be an array');
   }
@@ -203,7 +203,28 @@ async function batchCreate(entries) {
     });
   }
 
-  return repo.batchCreate(processedEntries);
+  if (!replaceExisting) return repo.batchCreate(processedEntries);
+
+  // Uploading a section's timetable means "this is the timetable now". Without
+  // clearing what is already stored for that section, the old classes stay and the
+  // week view shows two subjects in every slot ('OS LAB / CN&SE LAB').
+  // Only fully identified sections are cleared - a row missing its department, year
+  // or section says nothing about which timetable it belongs to, and clearing on a
+  // partial key would take other sections' classes with it.
+  const keys = new Map();
+  for (const e of processedEntries) {
+    if (e.departmentId === null || !e.studentYear || !e.section) continue;
+    const key = {
+      program: e.program || 'BTECH',
+      departmentId: e.departmentId,
+      studentYear: e.studentYear,
+      section: e.section,
+    };
+    keys.set(JSON.stringify(key), key);
+  }
+  if (!keys.size) return repo.batchCreate(processedEntries);
+
+  return repo.replaceSections([...keys.values()], processedEntries);
 }
 
 module.exports = { list, getById, syncEduPrime, update, create, batchCreate };

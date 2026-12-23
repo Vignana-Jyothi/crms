@@ -84,7 +84,9 @@ const batchCreate = asyncHandler(async (req, res) => {
   }
 
   // Pass the array of timetable entries to the service
-  const result = await service.batchCreate(req.body.entries);
+  const result = await service.batchCreate(req.body.entries, {
+    replaceExisting: req.body.replaceExisting === true,
+  });
   cache.flushAll(); // Invalidate timetable cache
   res.json(result);
 });
