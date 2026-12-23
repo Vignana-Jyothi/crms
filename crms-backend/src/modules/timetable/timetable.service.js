@@ -203,7 +203,10 @@ async function batchCreate(entries, { replaceExisting = false } = {}) {
     });
   }
 
-  if (!replaceExisting) return repo.batchCreate(processedEntries);
+  if (!replaceExisting) {
+    const created = await repo.batchCreate(processedEntries);
+    return { ...created, deleted: 0, replacedSections: 0 };
+  }
 
   // Uploading a section's timetable means "this is the timetable now". Without
   // clearing what is already stored for that section, the old classes stay and the
@@ -222,9 +225,17 @@ async function batchCreate(entries, { replaceExisting = false } = {}) {
     };
     keys.set(JSON.stringify(key), key);
   }
-  if (!keys.size) return repo.batchCreate(processedEntries);
+  // Asking to replace and then quietly appending is the worst of both: the upload
+  // looks saved while the old classes are still there. Say so instead.
+  if (!keys.size) {
+    throw ApiError.badRequest(
+      'Cannot replace: these rows do not say which section they belong to. '
+      + 'Set the Year, Dept and Section on every row, or untick "Replace the current '
+      + 'timetable for these sections" to add them to what is already saved.');
+  }
 
-  return repo.replaceSections([...keys.values()], processedEntries);
+  const result = await repo.replaceSections([...keys.values()], processedEntries);
+  return { ...result, replacedSections: keys.size };
 }
 
 module.exports = { list, getById, syncEduPrime, update, create, batchCreate };

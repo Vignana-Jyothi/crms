@@ -117,14 +117,49 @@ async function parseTextToTimetable(rawOutput, context) {
   ]);
   const facultyNames = facultyList.map((f) => f.name).filter(Boolean);
 
+  // One insert, delete or substitution apart.
+  const oneEditApart = (a, b) => {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    if (a.length === b.length) {
+      let diff = 0;
+      for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) diff += 1;
+      return diff === 1;
+    }
+    const [short, long] = a.length < b.length ? [a, b] : [b, a];
+    let i = 0;
+    while (i < short.length && short[i] === long[i]) i += 1;
+    return short.slice(i) === long.slice(i + 1);
+  };
+
   const findDepartment = (val) => {
     const n = normalize(val);
     if (!n) return null;
-    const hit =
-      departments.find((d) => normalize(d.branchCode) === n || normalize(d.departmentName) === n) ||
-      departments.find((d) => normalize(d.branchCode) && n.startsWith(normalize(d.branchCode))) ||
-      departments.find((d) => normalize(d.departmentName).includes(n) || n.includes(normalize(d.branchCode)));
-    return hit ? hit.departmentId : null;
+    const exact = departments.find(
+      (d) => normalize(d.branchCode) === n || normalize(d.departmentName) === n);
+    if (exact) return exact.departmentId;
+
+    // A scan turns 'CSE-IoT' into 'CSE-IloT' and 'CSE-AIML' into 'CSE-AlML'. Correct a
+    // single wrong letter against the branch codes on record, but only when one code is
+    // that close - otherwise 'CSE-CS' and 'CSE-DS' would be interchangeable.
+    if (n.length >= 4) {
+      const near = departments.filter((d) => {
+        const code = normalize(d.branchCode);
+        return code.length >= 4 && oneEditApart(n, code);
+      });
+      if (near.length === 1) return near[0].departmentId;
+    }
+
+    // Prefix matching comes last and takes the longest branch code, never the shortest:
+    // every specialisation starts with 'CSE', so the short code would otherwise swallow
+    // them all and file an IoT timetable under plain CSE.
+    const prefixes = departments
+      .filter((d) => normalize(d.branchCode) && n.startsWith(normalize(d.branchCode)))
+      .sort((a, b) => normalize(b.branchCode).length - normalize(a.branchCode).length);
+    if (prefixes.length) return prefixes[0].departmentId;
+
+    const loose = departments.find(
+      (d) => normalize(d.departmentName).includes(n) || n.includes(normalize(d.branchCode)));
+    return loose ? loose.departmentId : null;
   };
 
   const findResource = (val) => {
