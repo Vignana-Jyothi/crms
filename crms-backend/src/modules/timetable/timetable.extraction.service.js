@@ -110,8 +110,12 @@ async function parseTextToTimetable(rawOutput, context) {
   const normalize = (s) => (s || '').toString().replace(/[^a-z0-9]/gi, '').toLowerCase();
   const [departments, resourcesList, facultyList] = await Promise.all([
     prisma.department.findMany(),
+    // Every room a class can be timetabled in, not only classrooms and labs: DAA is
+    // taught in E-237, which is on record as a Seminar Hall, and an auditorium slot
+    // ('K.S AUDI') is just as real. Restricting the types here silently dropped those
+    // rooms and the class was saved with none.
     prisma.resource.findMany({
-      where: { resourceType: { typeName: { in: ['Classroom', 'Lab', 'Laboratory'], mode: 'insensitive' } } },
+      select: { resourceId: true, resourceName: true, resourceType: { select: { typeName: true } } },
     }),
     require('../masterData/masterData.repository').listFaculty(),
   ]);
@@ -174,11 +178,22 @@ async function parseTextToTimetable(rawOutput, context) {
     return loose ? loose.departmentId : null;
   };
 
+  // Where a room number exists under more than one record (some rooms are deliberately
+  // kept as both a classroom and a lab), pick the same one every time rather than
+  // whichever the database happened to return first.
+  const TYPE_ORDER = ['classroom', 'lab', 'laboratory', 'seminar hall', 'auditorium'];
+  const typeRank = (r) => {
+    const i = TYPE_ORDER.indexOf(String(r.resourceType?.typeName || '').toLowerCase());
+    return i === -1 ? TYPE_ORDER.length : i;
+  };
+
   const findResource = (val) => {
     const n = normalize(val);
     if (!n) return null;
-    const hit = resourcesList.find((r) => normalize(r.resourceId) === n || normalize(r.resourceName) === n);
-    return hit ? hit.resourceId : null;
+    const hits = resourcesList.filter(
+      (r) => normalize(r.resourceId) === n || normalize(r.resourceName) === n);
+    if (!hits.length) return null;
+    return hits.slice().sort((a, b) => typeRank(a) - typeRank(b))[0].resourceId;
   };
 
   // Titles carry no identity and are what a scan mangles first ('Dr.' comes back as

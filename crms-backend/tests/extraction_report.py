@@ -147,9 +147,26 @@ def audit_page(rep, page, idx, expect, warnings):
     rep.check(f"{tag} room prefixes kept", f"{len(prefixed)}/{len(room_vals)} keep a block letter",
               "most rooms keep theirs", bool(prefixed) or not room_vals,
               "high" if prefixed else "low", "the 'E-' prefix was stripped")
-    multi_room = [r["Classroom"] for r in rows if "/" in r["Classroom"]]
-    rep.check(f"{tag} multi-room courses kept", f"{len(multi_room)} row(s)", ">= 0 (both kept)",
-              True, "high" if multi_room else "medium")
+    # A course the table puts in two rooms at once must reach the rows as one row per
+    # room, since a row carries a single room. Checked against the course table, not
+    # against a '/' left in the row, which is what used to be emitted.
+    idx, labels = tt._course_index(page)
+    want_rooms = {}
+    for key, info in idx.items():
+        untagged = [r for r, t in tt._parse_rooms(info.get("room", "")) if not t]
+        if len(set(untagged)) > 1:
+            want_rooms[key] = len(set(untagged))
+    short_miss = []
+    for key, want in want_rooms.items():
+        got = {r["Classroom"] for r in rows if tt._norm(r["Subject"]) == key}
+        if got and len(got) < want:
+            short_miss.append(f"{labels.get(key, key)}: {len(got)} of {want} rooms")
+    joined = [r["Classroom"] for r in rows if "/" in r["Classroom"]]
+    ok_rooms = not short_miss and not joined
+    rep.check(f"{tag} multi-room courses split per room",
+              f"{len(want_rooms)} such course key(s), {len(short_miss) + len(joined)} unsplit",
+              "one row per room", ok_rooms, "high" if want_rooms else "medium",
+              f"still joined or missing a room: {(short_miss + joined)[:3]}")
 
     # --- 7. faculty -----------------------------------------------------------
     activity = {"LIBRARY", "SPORTS", "MTP", "ECA", "CCA", "SL", "LUNCH"}
@@ -169,7 +186,9 @@ def audit_page(rep, page, idx, expect, warnings):
               "high" if not truncated else "medium", f"looks cut off: {truncated[:3]}")
 
     # --- 8. duplicate rows ----------------------------------------------------
-    keys = [(r["Day"], r["Start Time"], r["Subject"]) for r in rows]
+    # The room is part of the key: a lab running in two rooms at once is deliberately
+    # two rows, one per room, and is not the same class emitted twice.
+    keys = [(r["Day"], r["Start Time"], r["Subject"], r["Classroom"]) for r in rows]
     dupes = sorted({k for k in keys if keys.count(k) > 1})
     rep.check(f"{tag} no duplicate class rows", dupes or "(none)", "(none)", not dupes,
               "high", f"the same class was emitted more than once: {dupes[:2]}")
