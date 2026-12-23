@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Upload, X, FileText, Image as ImageIcon, Check, Loader2, AlertCircle, Edit2, Trash2 } from 'lucide-react';
 import { timetableApi } from '../../api/endpoints';
-import { DEFAULT_PROGRAM } from '../../constants/programs';
+import { DEFAULT_PROGRAM, PROGRAMS } from '../../constants/programs';
 import SearchableSelect from '../common/SearchableSelect';
 import TimeSelect from '../common/TimeSelect';
 
@@ -504,6 +504,23 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
              )}
               
               <div className="flex items-center gap-5">
+                {/* What is about to be written, so a minor timetable is visibly saved as a
+                    minor and the replace is visibly scoped to the sections listed. */}
+                <div className="text-xs text-slate-500 leading-tight">
+                  <div>
+                    Saving as{' '}
+                    <span className="font-semibold text-navy">
+                      {[...new Set(extractedData.map(r => r.program || contextFilters.program || DEFAULT_PROGRAM))]
+                        .map(v => PROGRAMS.find(p => p.value === v)?.label || v)
+                        .join(', ')}
+                    </span>
+                  </div>
+                  <div>
+                    {[...new Set(extractedData
+                      .map(r => [r.studentYear, r.section].filter(Boolean).join(' - '))
+                      .filter(Boolean))].length} section(s) · {extractedData.length} rows
+                  </div>
+                </div>
                 <label className="flex items-start gap-2 text-sm text-slate-600 cursor-pointer select-none max-w-xs">
                   <input
                     type="checkbox"

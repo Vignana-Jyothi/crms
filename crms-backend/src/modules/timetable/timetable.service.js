@@ -4,7 +4,10 @@ const prisma = require('../../config/prisma');
 const eduprimeService = require('../eduprime/eduprime.service');
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const PROGRAMS = ['BTECH', 'MTECH', 'MCA'];
+// MINOR: a minor runs alongside a student's own degree, so it is its own
+// programme - that keeps it from sharing an identity (and a replace) with the
+// main timetable of the branch that teaches it.
+const PROGRAMS = ['BTECH', 'MTECH', 'MCA', 'MINOR'];
 
 function shouldUnassignRoom(courseCode, courseName) {
   const keywords = ['library', 'lib', 'sports', 'cca', 'eca', 'cva-l', 'mtp'];
