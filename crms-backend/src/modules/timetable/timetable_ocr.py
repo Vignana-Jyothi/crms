@@ -1304,11 +1304,20 @@ def build_rows(res, opts, warn):
                         # a lab taught by four staff is one class, not four.
                         variants = [(o, " / ".join(fl), r, c) for o, fl, r, c in zip(subj, facs, rooms, codes)]
                     for sb, fc, rm, cd in variants:
-                        rows.append({"Day": day, "Start Time": _hhmm(s0) if s0 is not None else st,
-                                     "End Time": _hhmm(e0) if e0 is not None else en, "Subject": sb,
-                                     "Year": year, "Dept": dept, "Section": sec, "Faculty": fc, "Classroom": rm,
-                                     "Course Code": cd, "Academic Year": acad_year,
-                                     "Program": program})
+                        # A lab that runs in two rooms at once occupies both, so it
+                        # becomes one row per room: a row carries a single room, and a
+                        # joined 'E-301 / E-302' matches no room on record, which left
+                        # the class saved with none. Merged-option rows were asked to
+                        # stay as one row, so they keep the joined value.
+                        room_slots = [rm]
+                        if rm and "/" in rm and not opts.merge_options:
+                            room_slots = [r.strip() for r in rm.split("/") if r.strip()]
+                        for rm1 in room_slots:
+                            rows.append({"Day": day, "Start Time": _hhmm(s0) if s0 is not None else st,
+                                         "End Time": _hhmm(e0) if e0 is not None else en, "Subject": sb,
+                                         "Year": year, "Dept": dept, "Section": sec, "Faculty": fc,
+                                         "Classroom": rm1, "Course Code": cd, "Academic Year": acad_year,
+                                         "Program": program})
     seen, out = set(), []
     for r in rows:
         key = tuple(r.values())
