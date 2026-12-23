@@ -128,7 +128,9 @@ const batchCreate = asyncHandler(async (req, res) => {
   }
 
   // Pass the array of timetable entries to the service
-  const result = await service.batchCreate(req.body.entries);
+  const result = await service.batchCreate(req.body.entries, {
+    replaceExisting: req.body.replaceExisting === true,
+  });
   cache.flushAll(); // Invalidate timetable cache
   const departments = [...new Set(req.body.entries.map((e) => e.departmentId).filter(Boolean))];
   await auditService.log({

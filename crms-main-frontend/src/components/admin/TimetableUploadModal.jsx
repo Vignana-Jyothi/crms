@@ -13,6 +13,9 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
   const [error, setError] = useState('');
   const [extractedData, setExtractedData] = useState(initialMode === 'manual' ? [] : null);
   const [isSaving, setIsSaving] = useState(false);
+  // On by default: an uploaded timetable is normally the section's whole week, and
+  // keeping the classes already stored would show two subjects in every slot.
+  const [replaceExisting, setReplaceExisting] = useState(true);
 
   // Update extractedData if initialMode changes while opening
   React.useEffect(() => {
@@ -150,7 +153,10 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
     setIsSaving(true);
     setError('');
     try {
-      await timetableApi.batch(extractedData.map(row => ({ ...row, program: row.program || contextFilters.program || DEFAULT_PROGRAM })));
+      await timetableApi.batch(
+        extractedData.map(row => ({ ...row, program: row.program || contextFilters.program || DEFAULT_PROGRAM })),
+        replaceExisting,
+      );
       onSaveSuccess();
       handleClose();
     } catch (err) {
@@ -497,14 +503,32 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
                 </button>
              )}
               
-              <button
-                onClick={handleSaveToDatabase}
-                disabled={isSaving || extractedData.length === 0}
-                className="flex items-center gap-2 px-6 py-2.5 bg-green-600 text-white rounded-xl text-sm font-medium hover:bg-green-700 disabled:opacity-50 transition-colors shadow-sm shadow-green-600/20"
-              >
-                {isSaving ? <Loader2 size={16} className="animate-spin" /> : <Check size={16} />}
-                Save to Database
-              </button>
+              <div className="flex items-center gap-5">
+                <label className="flex items-start gap-2 text-sm text-slate-600 cursor-pointer select-none max-w-xs">
+                  <input
+                    type="checkbox"
+                    checked={replaceExisting}
+                    onChange={(e) => setReplaceExisting(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-line text-green-600 focus:ring-green-500"
+                  />
+                  <span>
+                    Replace the current timetable for these sections
+                    <span className="block text-xs text-slate-400">
+                      Clears the classes already saved for every section below. Untick to add
+                      these rows alongside them.
+                    </span>
+                  </span>
+                </label>
+
+                <button
+                  onClick={handleSaveToDatabase}
+                  disabled={isSaving || extractedData.length === 0}
+                  className="flex items-center gap-2 px-6 py-2.5 bg-green-600 text-white rounded-xl text-sm font-medium hover:bg-green-700 disabled:opacity-50 transition-colors shadow-sm shadow-green-600/20 shrink-0"
+                >
+                  {isSaving ? <Loader2 size={16} className="animate-spin" /> : <Check size={16} />}
+                  Save to Database
+                </button>
+              </div>
           </div>
         )}
       </div>

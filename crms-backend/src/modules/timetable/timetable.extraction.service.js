@@ -134,16 +134,39 @@ async function parseTextToTimetable(rawOutput, context) {
     return hit ? hit.resourceId : null;
   };
 
+  // Titles carry no identity and are what a scan mangles first ('Dr.' comes back as
+  // 'Or.', 'DrA.', 'ork.'), so they are dropped before names are compared.
+  const dropTitle = (s) => (s || '').replace(/^[^a-z0-9]*(mr|mrs|ms|dr|prof|smt|sri)[^a-z0-9]*/i, '');
+
   // One faculty name from the document -> the matching name on record, or the raw text.
   const resolveFaculty = (val) => {
     const trimmed = (val || '').trim();
     if (!trimmed) return '';
     const exact = facultyNames.find((f) => f.toLowerCase() === trimmed.toLowerCase());
     if (exact) return exact;
-    const n = normalize(trimmed);
-    const sub = facultyNames.find((f) => normalize(f) === n) ||
-      facultyNames.find((f) => normalize(f).includes(n) || n.includes(normalize(f)));
-    return sub || trimmed;
+    const candidates = [normalize(trimmed), normalize(dropTitle(trimmed))];
+    for (const n of candidates) {
+      if (!n) continue;
+      const hit = facultyNames.find((f) => normalize(f) === n || normalize(dropTitle(f)) === n);
+      if (hit) return hit;
+    }
+    // Containment is a weak signal: 'Aditya' sits inside 'Adithya Kashyap' but is a
+    // different person. Trust it only when the shorter of the two names is still long
+    // enough to identify somebody, and then take the longest match rather than the
+    // first, so a short record never wins over the fuller name it is a prefix of.
+    const MIN_CONTAIN = 8;
+    let best = '';
+    for (const n of candidates) {
+      if (n.length < MIN_CONTAIN) continue;
+      for (const f of facultyNames) {
+        for (const c of [normalize(f), normalize(dropTitle(f))]) {
+          if (c.length < MIN_CONTAIN) continue;
+          if ((c.includes(n) || n.includes(c)) && normalize(f).length > normalize(best).length) best = f;
+        }
+      }
+      if (best) return best;
+    }
+    return trimmed;
   };
 
   for (const page of parsedJson) {
