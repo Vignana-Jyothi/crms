@@ -130,6 +130,25 @@ _PAIR_RE = re.compile(
 _MINOR_RE = re.compile(r"minor\s*(?:in|of|:)?\s*([A-Za-z][A-Za-z0-9 &.\-]{1,29})", re.I)
 
 
+# 'Programme: B.Tech' on the sheet says which programme these classes belong to.
+# Longest-named first so 'M.Tech' is never read as 'Tech'.
+_PROGRAMME_CODES = (
+    (re.compile(r"(?i)\bm\.?\s*tech\b"), "MTECH"),
+    (re.compile(r"(?i)\bmca\b"), "MCA"),
+    (re.compile(r"(?i)\bb\.?\s*tech\b"), "BTECH"),
+)
+
+
+def _programme_code(text):
+    """'B.Tech' -> 'BTECH'. Blank when the sheet does not say which programme it is,
+    so the caller can fall back to what the user picked; a minor is detected
+    separately and wins over this."""
+    for rx, code in _PROGRAMME_CODES:
+        if rx.search(text or ""):
+            return code
+    return ""
+
+
 def _split_known_pairs(s):
     """'Class: III B.Tech  Section: B  Room No: E130' -> three (label, value) pairs.
 
@@ -989,7 +1008,13 @@ def _detect_year_dept_section(meta, opts, warn, extra_lines=()):
     # timetable of the branch that teaches it.
     programme = clean(get(r"programme|program\b"))
     minor = _MINOR_RE.search(programme) or _MINOR_RE.search(" ".join(extra_lines))
-    program = "MINOR" if minor else ""
+    # A regular sheet names its programme too ('B.Tech'), and saying so matters: left
+    # blank, the upload took the programme from whichever one the page happened to be
+    # filtered on, so a B.Tech timetable uploaded while viewing Minor was saved as one.
+    program = "MINOR" if minor else _programme_code(programme)
+    if not program:
+        warn.append("Programme not stated in the header; the Programme selected on the "
+                    "page will be used.")
 
     # Branch is the department; Programme ('B.Tech') is only a fallback, never preferred.
     branch = clean(get(r"branch") or get(r"programme"))
