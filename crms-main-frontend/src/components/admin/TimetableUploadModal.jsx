@@ -516,9 +516,14 @@ export default function TimetableUploadModal({ isOpen, onClose, contextFilters, 
                     </span>
                   </div>
                   <div>
+                    {/* Counted the way the replace actually groups them: programme,
+                        department, year and section. Leaving the department out made
+                        five sections across three branches read as three. */}
                     {[...new Set(extractedData
-                      .map(r => [r.studentYear, r.section].filter(Boolean).join(' - '))
-                      .filter(Boolean))].length} section(s) · {extractedData.length} rows
+                      .filter(r => r.departmentId && r.studentYear && r.section)
+                      .map(r => [r.program || contextFilters.program || DEFAULT_PROGRAM,
+                                 r.departmentId, r.studentYear, r.section].join('|')))].length}
+                    {' '}section(s) · {extractedData.length} rows
                   </div>
                 </div>
                 <label className="flex items-start gap-2 text-sm text-slate-600 cursor-pointer select-none max-w-xs">
